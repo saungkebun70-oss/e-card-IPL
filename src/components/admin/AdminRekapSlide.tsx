@@ -1059,7 +1059,7 @@ export function AdminRekapSlide({
         <div className="space-y-5">
           {/* Ringkasan Alokasi Kas & Dana Darurat */}
           <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-3xl p-5">
+            <div className="glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-2xl p-4">
               <p className="text-xs font-medium text-[#6E786D]">
                 Total Kas Terverifikasi ({TAHUN_AKTIF})
               </p>
@@ -1069,29 +1069,29 @@ export function AdminRekapSlide({
               <p className="text-xs text-[#6E786D] mt-1">Akumulasi seluruh setoran lunas</p>
             </div>
 
-            <div className="glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-3xl p-5">
-              <p className="text-xs font-medium text-[#6E786D]">Kas IPL Reguler (≥ Rp 100.000/bln)</p>
+            <div className="glass-card bg-[#EDF4EB] border border-[#C6D2BF] rounded-2xl p-4">
+              <p className="text-xs font-semibold text-[#243825]">Kas IPL Reguler (≥ Rp 100.000/bln)</p>
               <p className="text-2xl font-mono font-bold text-[#243825] tabular-nums mt-1.5">
                 {formatRupiah(cashSummary.alokasiIplReguler)}
               </p>
-              <p className="text-xs text-[#6E786D] mt-1">Operasional &amp; pemeliharaan lingkungan</p>
+              <p className="text-xs text-[#4A554A] mt-1">Operasional &amp; pemeliharaan lingkungan</p>
             </div>
 
-            <div className="glass-card bg-purple-50/70 border border-purple-300 rounded-3xl p-5">
-              <p className="text-xs font-semibold text-purple-900">
+            <div className="glass-card bg-[#F7EFE0] border border-[#E5D2AF] rounded-2xl p-4">
+              <p className="text-xs font-semibold text-[#5C4321]">
                 Alokasi Dana Darurat (&lt; Rp 100.000/bln)
               </p>
-              <p className="text-2xl font-mono font-bold text-purple-700 tabular-nums mt-1.5">
+              <p className="text-2xl font-mono font-bold text-[#5C4321] tabular-nums mt-1.5">
                 {formatRupiah(cashSummary.alokasiDanaDarurat)}
               </p>
-              <p className="text-xs text-purple-800/80 mt-1 tabular-nums">
+              <p className="text-xs text-[#73562D] mt-1 tabular-nums">
                 {cashSummary.jumlahTransaksiDarurat} transaksi setoran khusus/parsial (belum lunas IPL)
               </p>
             </div>
           </section>
 
           {/* Toolbar Filter & Export */}
-          <div className="relative z-10 glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-3xl p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div className="relative z-10 glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-2xl p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
               <div className="relative min-w-[200px] flex-1 sm:flex-none">
                 <Search className="w-4 h-4 text-[#6E786D] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />

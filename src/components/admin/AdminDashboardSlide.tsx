@@ -636,10 +636,10 @@ export function AdminDashboardSlide({
   };
 
   return (
-    <div className="space-y-5 sm:space-y-6">
+    <div className="space-y-4 sm:space-y-5">
       {isSimulation && <SimulationDateSwitcher />}
       {/* Hero Card Saldo Kas Lingkungan — Velvety Moss Green */}
-      <section className="glass-hero bg-gradient-to-br from-[#243825] via-[#2B3F29] to-[#384E35] shadow-xl shadow-[#243825]/15 rounded-3xl text-[#FFFDF8] p-4 sm:px-8 sm:py-8 relative overflow-hidden">
+      <section className="bg-gradient-to-br from-[#243825] via-[#2B3F29] to-[#384E35] border border-[#384E35]/60 shadow-xl shadow-[#243825]/15 rounded-2xl text-[#FFFDF8] p-4 sm:px-7 sm:py-6 relative overflow-hidden">
         <SaungKebunWatermark className="right-[-18px] bottom-[-22px] w-44 h-44 sm:w-52 sm:h-52 text-[#FFFDF8] opacity-[0.10]" />
         <div
           aria-hidden="true"
@@ -712,9 +712,9 @@ export function AdminDashboardSlide({
       </section>
 
       {/* Dual-Column Bento Grid: Antrean Verifikasi Setoran & Pengumuman Sistem */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
         {/* Bento Kiri: Antrean Verifikasi Setoran */}
-        <div className="glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-3xl p-4 sm:p-6 flex flex-col justify-between gap-4">
+        <div className="glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4">
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-[#5F665D]">

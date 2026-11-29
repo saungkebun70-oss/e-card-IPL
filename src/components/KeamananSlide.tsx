@@ -707,8 +707,8 @@ export function KeamananSlide({
           {role === 'warga' && <WargaActiveGuardCard session={session} />}
 
           {/* Ringkasan KPI Keamanan & Status Petugas Bertugas */}
-          <section className="grid grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
-        <div className="relative overflow-hidden glass-hero bg-gradient-to-br from-[#243825] via-[#2B3F29] to-[#384E35] shadow-xl shadow-[#243825]/15 text-[#FFFDF8] rounded-3xl p-4 sm:p-5">
+          <section className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="relative overflow-hidden bg-gradient-to-br from-[#243825] via-[#2B3F29] to-[#384E35] border border-[#384E35]/60 shadow-lg shadow-[#243825]/15 text-[#FFFDF8] rounded-2xl p-4">
           <SaungKebunWatermark className="right-2 bottom-1 w-24 h-24 opacity-[0.10]" />
           <div className="relative flex items-center justify-between gap-2">
             <p className="text-xs font-medium text-[#E5EEE3]/85">Petugas Siaga Aktif</p>
@@ -725,7 +725,7 @@ export function KeamananSlide({
           </p>
         </div>
 
-        <div className="glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-3xl p-4 sm:p-5">
+        <div className="glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-2xl p-4">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-medium text-[#6E786D]">Progres Titik Hari Ini</p>
             <Radio className="w-4 h-4 text-[#2B3F29] shrink-0" />
@@ -743,7 +743,7 @@ export function KeamananSlide({
           </p>
         </div>
 
-        <div className="col-span-2 lg:col-span-1 glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-3xl p-4 sm:p-5">
+        <div className="col-span-2 lg:col-span-1 glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-2xl p-4">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-medium text-[#6E786D]">Patroli Terakhir</p>
             <Clock className="w-4 h-4 text-[#2B3F29] shrink-0" />

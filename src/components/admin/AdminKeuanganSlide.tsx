@@ -537,16 +537,16 @@ export function AdminKeuanganSlide({
     formJenis === 'pengeluaran' ? KATEGORI_PENGELUARAN_LIST : KATEGORI_PEMASUKAN_LAIN_LIST;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 pb-6">
       {/* KPI Strip Saldo Kas Real-Time */}
-      <section className="grid grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4">
-        <div className="col-span-3 lg:col-span-1 glass-hero bg-gradient-to-br from-[#243825] via-[#2B3F29] to-[#384E35] shadow-xl shadow-[#243825]/15 text-[#FFFDF8] rounded-3xl p-4 sm:p-5 relative overflow-hidden">
-          <SaungKebunWatermark className="absolute -right-6 -bottom-6 w-32 h-28" tone="cream" />
+      <section className="grid grid-cols-3 lg:grid-cols-4 gap-3 lg:gap-4">
+        <div className="col-span-3 lg:col-span-1 bg-gradient-to-br from-[#243825] to-[#344E34] text-[#F6F3EA] border border-[#384E35]/60 shadow-lg shadow-[#243825]/15 rounded-2xl p-3.5 sm:p-4 relative overflow-hidden">
+          <SaungKebunWatermark className="absolute -right-6 -bottom-6 w-28 h-24" tone="cream" />
           <div className="relative z-10 flex items-center justify-between gap-2">
             <p className="text-xs font-medium text-[#E5EEE3]/90">Saldo Kas Real-Time</p>
             <Wallet className="w-4 h-4 text-[#E5EEE3] shrink-0" />
           </div>
-          <p className="relative z-10 text-2xl sm:text-3xl lg:text-2xl font-extrabold font-mono text-[#FFFDF8] tabular-nums mt-2">
+          <p className="relative z-10 text-2xl sm:text-3xl lg:text-2xl font-extrabold font-mono text-[#F6F3EA] tabular-nums mt-1.5">
             {formatRupiah(cashSummary.saldoKas)}
           </p>
           <p className="relative z-10 text-[11px] text-[#E5EEE3]/85 mt-1">
@@ -554,60 +554,60 @@ export function AdminKeuanganSlide({
           </p>
         </div>
 
-        <div className="glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-2xl sm:rounded-3xl p-3 sm:p-5 min-w-0">
+        <div className="glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-2xl p-3.5 min-w-0">
           <p className="text-[10.5px] sm:text-xs font-medium text-[#6E786D] leading-snug">
             Total IPL Terverifikasi
           </p>
-          <p className="text-sm sm:text-xl font-bold font-mono text-[#243825] tabular-nums mt-1.5 sm:mt-2 truncate">
+          <p className="text-sm sm:text-xl font-bold font-mono text-[#243825] tabular-nums mt-1.5 truncate">
             {formatRupiah(cashSummary.totalIplMasuk)}
           </p>
           <p className="hidden sm:block text-[11px] text-[#6E786D] mt-1">Akumulasi iuran warga lunas</p>
         </div>
 
-        <div className="glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-2xl sm:rounded-3xl p-3 sm:p-5 min-w-0">
+        <div className="glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-2xl p-3.5 min-w-0">
           <p className="text-[10.5px] sm:text-xs font-medium text-[#6E786D] leading-snug">
             Total Pemasukan Lain
           </p>
-          <p className="text-sm sm:text-xl font-bold font-mono text-[#2B3F29] tabular-nums mt-1.5 sm:mt-2 truncate">
+          <p className="text-sm sm:text-xl font-bold font-mono text-[#2B3F29] tabular-nums mt-1.5 truncate">
             {formatRupiah(cashSummary.totalPemasukanLain)}
           </p>
           <p className="hidden sm:block text-[11px] text-[#6E786D] mt-1">Donasi, kas awal &amp; parsial</p>
         </div>
 
-        <div className="glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-2xl sm:rounded-3xl p-3 sm:p-5 min-w-0">
+        <div className="glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-2xl p-3.5 min-w-0">
           <p className="text-[10.5px] sm:text-xs font-medium text-[#6E786D] leading-snug">
             Total Pengeluaran
           </p>
-          <p className="text-sm sm:text-xl font-bold font-mono text-[#C87058] tabular-nums mt-1.5 sm:mt-2 truncate">
+          <p className="text-sm sm:text-xl font-bold font-mono text-[#C87058] tabular-nums mt-1.5 truncate">
             {formatRupiah(cashSummary.totalPengeluaran)}
           </p>
           <p className="hidden sm:block text-[11px] text-[#6E786D] mt-1">Realisasi anggaran lingkungan</p>
         </div>
       </section>
 
-      {/* Strip Pemisahan Dana (Reguler vs Darurat) & Posisi Pemegang Dana */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5">
-          <p className="text-[10.5px] font-semibold text-emerald-800">Kas IPL Reguler (≥100rb)</p>
-          <p className="text-sm sm:text-base font-mono font-bold text-emerald-900 tabular-nums mt-0.5">
+      {/* Strip Pemisahan Dana (Reguler vs Darurat) & Posisi Pemegang Dana — Palet Seragam Saung Kebun */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-4">
+        <div className="rounded-2xl border border-[#C6D2BF] bg-[#EDF4EB] p-3.5">
+          <p className="text-[11px] font-semibold text-[#243825]">Kas IPL Reguler (≥100rb)</p>
+          <p className="text-sm sm:text-base font-mono font-bold text-[#243825] tabular-nums mt-1">
             {formatRupiah(fundAndHolderBreakdown.totalIplReguler)}
           </p>
         </div>
-        <div className="rounded-2xl border border-purple-300 bg-purple-50/80 px-3.5 py-2.5">
-          <p className="text-[10.5px] font-semibold text-purple-900">Dana Darurat (&lt;100rb/bln)</p>
-          <p className="text-sm sm:text-base font-mono font-bold text-purple-800 tabular-nums mt-0.5">
+        <div className="rounded-2xl border border-[#E5D2AF] bg-[#F7EFE0] p-3.5">
+          <p className="text-[11px] font-semibold text-[#5C4321]">Dana Darurat (&lt;100rb/bln)</p>
+          <p className="text-sm sm:text-base font-mono font-bold text-[#5C4321] tabular-nums mt-1">
             {formatRupiah(fundAndHolderBreakdown.totalDanaDarurat)}
           </p>
         </div>
-        <div className="rounded-2xl border border-[#C6D2BF] bg-[#E5EEE3]/50 px-3.5 py-2.5">
-          <p className="text-[10.5px] font-semibold text-[#243825]">Kas di Bendahara</p>
-          <p className="text-sm sm:text-base font-mono font-bold text-[#1B271B] tabular-nums mt-0.5">
+        <div className="rounded-2xl border border-[#E6E2D6] bg-[#FFFDF8] p-3.5">
+          <p className="text-[11px] font-semibold text-[#243825]">Kas di Bendahara</p>
+          <p className="text-sm sm:text-base font-mono font-bold text-[#243825] tabular-nums mt-1">
             {formatRupiah(fundAndHolderBreakdown.saldoBendahara)}
           </p>
         </div>
-        <div className="rounded-2xl border border-[#E2C285] bg-[#F2D8A7]/40 px-3.5 py-2.5">
-          <p className="text-[10.5px] font-semibold text-[#4A3410]">Titipan Sementara Pengurus</p>
-          <p className="text-sm sm:text-base font-mono font-bold text-[#4A3410] tabular-nums mt-0.5">
+        <div className="rounded-2xl border border-[#EAD5B1] bg-[#FBF3E4] p-3.5">
+          <p className="text-[11px] font-semibold text-[#5C4321]">Titipan Sementara Pengurus</p>
+          <p className="text-sm sm:text-base font-mono font-bold text-[#5C4321] tabular-nums mt-1">
             {formatRupiah(fundAndHolderBreakdown.saldoPengurusTitipan)}
           </p>
         </div>
@@ -669,10 +669,10 @@ export function AdminKeuanganSlide({
         />
       ) : (
         /* Grid Utama: Form Input Cepat (Kiri) + Daftar Riwayat Kas (Kanan) */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* Form Pencatatan Pengeluaran Anggaran / Pemasukan Lain */}
-        <section className="lg:col-span-5 glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-3xl overflow-hidden">
-          <div className="p-4 sm:p-5 border-b border-[#E6E2D6] space-y-3">
+        <section className="lg:col-span-5 glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-2xl overflow-hidden">
+          <div className="p-4 border-b border-[#E6E2D6] space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-serif-brand text-base font-bold text-[#1B271B]">
                 {editingItem
@@ -691,11 +691,11 @@ export function AdminKeuanganSlide({
             </div>
 
             {!editingItem && (
-              <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#F1ECE0] rounded-2xl">
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#F1ECE0] rounded-xl">
                 <button
                   type="button"
                   onClick={() => switchJenisForm('pengeluaran')}
-                  className={`min-h-[40px] rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  className={`min-h-[38px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                     formJenis === 'pengeluaran'
                       ? 'bg-[#C87058] text-[#FFFDF8] shadow-sm'
                       : 'text-[#4A554A] hover:text-[#1B271B]'
@@ -707,7 +707,7 @@ export function AdminKeuanganSlide({
                 <button
                   type="button"
                   onClick={() => switchJenisForm('pemasukan_lain')}
-                  className={`min-h-[40px] rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  className={`min-h-[38px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                     formJenis === 'pemasukan_lain'
                       ? 'bg-[#2B3F29] text-[#FFFDF8] shadow-sm'
                       : 'text-[#4A554A] hover:text-[#1B271B]'
@@ -720,10 +720,10 @@ export function AdminKeuanganSlide({
             )}
           </div>
 
-          <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4">
+          <form onSubmit={handleSubmit} className="p-4 space-y-3">
             {/* Kategori Cepat */}
             <div>
-              <label className="block text-xs font-semibold text-[#1B271B] mb-1.5">
+              <label className="block text-xs font-semibold text-[#1B271B] mb-1">
                 {formJenis === 'pengeluaran'
                   ? 'Pos Anggaran / Kategori Pengeluaran'
                   : 'Kategori Pemasukan Non-Iuran'}
@@ -737,7 +737,7 @@ export function AdminKeuanganSlide({
                     setFundType(deriveKasFundType(val));
                   }
                 }}
-                className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3.5 text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                className="w-full min-h-[40px] rounded-xl border border-[#C6D2BF] bg-[#FFFDF8] px-3 text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
               >
                 {kategoriOptions.map((opt) => (
                   <option key={opt} value={opt}>
@@ -787,7 +787,7 @@ export function AdminKeuanganSlide({
                 {/* Tanggal & Termin */}
                 <div className={`grid grid-cols-1 ${formJenis === 'pengeluaran' ? 'sm:grid-cols-2' : ''} gap-3`}>
                   <div>
-                    <label className="block text-xs font-semibold text-[#1B271B] mb-1.5">
+                    <label className="block text-xs font-semibold text-[#1B271B] mb-1">
                       Tanggal Transaksi
                     </label>
                     <div className="relative">
@@ -797,20 +797,20 @@ export function AdminKeuanganSlide({
                         required
                         value={tanggal}
                         onChange={(e) => setTanggal(e.target.value)}
-                        className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] pl-9 pr-3 text-sm font-mono text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                        className="w-full min-h-[40px] rounded-xl border border-[#C6D2BF] bg-[#FFFDF8] pl-9 pr-3 text-sm font-mono text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
                       />
                     </div>
                   </div>
 
                   {formJenis === 'pengeluaran' && (
                     <div>
-                      <label className="block text-xs font-semibold text-[#1B271B] mb-1.5">
+                      <label className="block text-xs font-semibold text-[#1B271B] mb-1">
                         Termin / Periode
                       </label>
                       <select
                         value={termin}
                         onChange={(e) => setTermin(e.target.value)}
-                        className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3 text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                        className="w-full min-h-[40px] rounded-xl border border-[#C6D2BF] bg-[#FFFDF8] px-3 text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
                       >
                         {TERMIN_PENGELUARAN_LIST.map((t) => (
                           <option key={t} value={t}>
@@ -824,7 +824,7 @@ export function AdminKeuanganSlide({
 
                 {/* Nominal + Terbilang Live */}
                 <div>
-                  <label className="block text-xs font-semibold text-[#1B271B] mb-1.5">
+                  <label className="block text-xs font-semibold text-[#1B271B] mb-1">
                     Nominal (Rupiah)
                   </label>
                   <div className="relative">
@@ -840,7 +840,7 @@ export function AdminKeuanganSlide({
                       }
                       onChange={(e) => setNominalStr(e.target.value.replace(/\D/g, ''))}
                       placeholder="Contoh: 500.000"
-                      className="w-full min-h-[46px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] pl-10 pr-4 text-base font-mono font-bold text-[#1B271B] tabular-nums focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                      className="w-full min-h-[42px] rounded-xl border border-[#C6D2BF] bg-[#FFFDF8] pl-10 pr-3.5 text-base font-mono font-bold text-[#1B271B] tabular-nums focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
                     />
                   </div>
                   {parsedNominal > 0 && (
@@ -852,7 +852,7 @@ export function AdminKeuanganSlide({
 
                 {/* Penerima Dana / Sumber Dana */}
                 <div>
-                  <label className="block text-xs font-semibold text-[#1B271B] mb-1.5">
+                  <label className="block text-xs font-semibold text-[#1B271B] mb-1">
                     {formJenis === 'pengeluaran' ? 'Dibayarkan Kepada (Penerima)' : 'Sumber / Penyetor Dana'}
                   </label>
                   <input
@@ -865,13 +865,13 @@ export function AdminKeuanganSlide({
                         ? 'Contoh: Petugas Kebersihan / PLN / Toko Material'
                         : 'Contoh: Donatur Warga Blok B3 / Sisa Kas 2025'
                     }
-                    className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3.5 text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                    className="w-full min-h-[40px] rounded-xl border border-[#C6D2BF] bg-[#FFFDF8] px-3 text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
                   />
                 </div>
 
                 {/* Keterangan */}
                 <div>
-                  <label className="block text-xs font-semibold text-[#1B271B] mb-1.5">
+                  <label className="block text-xs font-semibold text-[#1B271B] mb-1">
                     Uraian / Keterangan Detail
                   </label>
                   <textarea
@@ -879,33 +879,33 @@ export function AdminKeuanganSlide({
                     value={keterangan}
                     onChange={(e) => setKeterangan(e.target.value)}
                     placeholder="Rincian penggunaan anggaran atau keterangan penerimaan dana..."
-                    className="w-full rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] p-3 text-sm text-[#1B271B] resize-none focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                    className="w-full rounded-xl border border-[#C6D2BF] bg-[#FFFDF8] p-2.5 text-sm text-[#1B271B] resize-none focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
                   />
                 </div>
 
                 {/* Pos Alokasi Dana & Pemegang Kas */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-semibold text-[#1B271B] mb-1.5">
+                    <label className="block text-xs font-semibold text-[#1B271B] mb-1">
                       Alokasi Pos Dana
                     </label>
                     <select
                       value={fundType}
                       onChange={(e) => setFundType(e.target.value as FundType)}
-                      className="w-full min-h-[42px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3 text-xs font-semibold text-[#1B271B] focus:border-[#2B3F29] focus:outline-none"
+                      className="w-full min-h-[38px] rounded-xl border border-[#C6D2BF] bg-[#FFFDF8] px-3 text-xs font-semibold text-[#1B271B] focus:border-[#2B3F29] focus:outline-none"
                     >
                       <option value="IPL_REGULER">Kas IPL Reguler</option>
                       <option value="DANA_DARURAT">Dana Darurat</option>
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#1B271B] mb-1.5">
+                    <label className="block text-xs font-semibold text-[#1B271B] mb-1">
                       Pemegang Dana
                     </label>
                     <select
                       value={holderRole}
                       onChange={(e) => setHolderRole(e.target.value as HolderRole)}
-                      className="w-full min-h-[42px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3 text-xs font-semibold text-[#1B271B] focus:border-[#2B3F29] focus:outline-none"
+                      className="w-full min-h-[38px] rounded-xl border border-[#C6D2BF] bg-[#FFFDF8] px-3 text-xs font-semibold text-[#1B271B] focus:border-[#2B3F29] focus:outline-none"
                     >
                       <option value="BENDAHARA">Kas di Bendahara</option>
                       <option value="PENGURUS_TITIPAN">Titipan Sementara Pengurus</option>
@@ -915,7 +915,7 @@ export function AdminKeuanganSlide({
 
                 {/* Upload Foto Nota / Bukti */}
                 <div>
-                  <label className="block text-xs font-semibold text-[#1B271B] mb-1.5">
+                  <label className="block text-xs font-semibold text-[#1B271B] mb-1">
                     Foto Nota / Bukti Transfer (Opsional)
                   </label>
                   <input
@@ -930,7 +930,7 @@ export function AdminKeuanganSlide({
                       <img
                         src={buktiPreview}
                         alt="Pratinjau Nota"
-                        className="w-14 h-14 object-cover rounded-lg border border-[#E6E2D6] bg-white"
+                        className="w-12 h-12 object-cover rounded-lg border border-[#E6E2D6] bg-white"
                       />
                       <div className="flex-1 min-w-0">
                         <p className="text-xs font-semibold text-[#1B271B] truncate">
@@ -961,7 +961,7 @@ export function AdminKeuanganSlide({
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="w-full min-h-[44px] rounded-2xl border border-dashed border-[#C6D2BF] bg-[#E5EEE3]/40 hover:border-[#2B3F29] hover:bg-[#E5EEE3]/75 text-xs font-semibold text-[#243825] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                      className="w-full min-h-[40px] rounded-xl border border-dashed border-[#C6D2BF] bg-[#E5EEE3]/40 hover:border-[#2B3F29] hover:bg-[#E5EEE3]/75 text-xs font-semibold text-[#243825] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
                     >
                       <Camera className="w-4 h-4 text-[#2B3F29]" />
                       <span>Unggah Foto Nota / Bukti Kas</span>
@@ -972,7 +972,7 @@ export function AdminKeuanganSlide({
                 <button
                   type="submit"
                   disabled={saving}
-                  className={`w-full min-h-[46px] rounded-full text-[#FFFDF8] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 shadow-sm ${
+                  className={`w-full min-h-[44px] rounded-full text-[#FFFDF8] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 shadow-sm ${
                     formJenis === 'pengeluaran'
                       ? 'bg-[#C87058] hover:bg-[#B25C45]'
                       : 'bg-[#2B3F29] hover:bg-[#243825]'
@@ -1006,8 +1006,8 @@ export function AdminKeuanganSlide({
         </section>
 
         {/* Daftar Riwayat Pengeluaran & Pemasukan Lain */}
-        <section className="lg:col-span-7 glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-3xl overflow-hidden">
-          <div className="p-4 sm:p-5 border-b border-[#E6E2D6] space-y-3">
+        <section className="lg:col-span-7 glass-card bg-[#FFFDF8] border border-[#E6E2D6] rounded-2xl overflow-hidden">
+          <div className="p-4 border-b border-[#E6E2D6] space-y-2.5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h2 className="font-serif-brand text-base font-bold text-[#1B271B]">
@@ -1103,9 +1103,9 @@ export function AdminKeuanganSlide({
                 return (
                   <article
                     key={item.id}
-                    className={`p-4 sm:p-5 transition-colors ${
+                    className={`p-3.5 sm:p-4 transition-colors ${
                       isDarurat
-                        ? 'border-l-4 border-l-purple-600 bg-purple-50/40 hover:bg-purple-50/70'
+                        ? 'bg-[#F7EFE0]/60 hover:bg-[#F7EFE0]'
                         : 'hover:bg-[#F6F3EA]/60'
                     }`}
                   >
@@ -1122,12 +1122,12 @@ export function AdminKeuanganSlide({
                           <span aria-hidden="true" className="text-[#C6D2BF]">·</span>
                           <span className="font-semibold text-[#1B271B]">{item.kategori}</span>
                           {isDarurat && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 border border-purple-300 text-[10px] font-bold">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#F7EFE0] text-[#5C4321] border border-[#E5D2AF] text-[10px] font-bold">
                               Dana Darurat
                             </span>
                           )}
                           {isTitipan && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#FBF3E4] text-[#5C4321] border border-[#EAD5B1] text-[10px] font-semibold">
                               Titipan Pengurus
                             </span>
                           )}

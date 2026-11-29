@@ -39,7 +39,7 @@ export function PortalHeader({
   onNavigateTarget,
 }: PortalHeaderProps) {
   return (
-    <header className="relative w-full overflow-hidden rounded-b-[28px] bg-[#1B2D1E] shadow-sm min-h-[188px] flex flex-col justify-between">
+    <header className="relative w-full overflow-hidden rounded-b-[28px] bg-[#1B2D1E] shadow-sm min-h-[188px] lg:min-h-[145px] flex flex-col justify-between">
       {/* Background Foto Perumahan Saung Kebun */}
       <img
         src={bgHeaderAsset}
@@ -104,7 +104,7 @@ export function PortalHeader({
       </div>
 
       {/* Pil Profil Kaca Mengambang di Bawah Foto Header */}
-      <div className="relative z-10 mx-4 mb-3.5 mt-8 rounded-full bg-[#FAF7F0]/78 backdrop-blur-md border border-white/65 px-2.5 py-1.5 shadow-[0_6px_20px_rgba(18,30,19,0.22)] flex items-center justify-between gap-2">
+      <div className="relative z-10 mx-4 mb-3.5 mt-8 lg:mt-4 lg:mb-2.5 rounded-full bg-[#FAF7F0]/78 backdrop-blur-md border border-white/65 px-2.5 py-1.5 shadow-[0_6px_20px_rgba(18,30,19,0.22)] flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={onProfileClick}

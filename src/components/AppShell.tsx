@@ -560,7 +560,12 @@ export function AppShell({
             onClick={() => handleSelectNav(isAdmin ? 'dashboard' : 'beranda')}
             className="relative z-10 w-full flex items-center gap-3 text-left cursor-pointer group"
           >
-            <BrandLogo size="sm" variant="dark" className="shrink-0" />
+            <BrandLogo
+              size="sm"
+              variant="cream"
+              showWordmark={false}
+              className="w-9 h-9 object-contain shrink-0"
+            />
             <div className="min-w-0">
               <p className="font-serif-brand text-base font-bold tracking-tight text-[#FFFDF8] leading-tight truncate">
                 {brand.app_name || 'e-Card Verifikasi'}
@@ -660,7 +665,12 @@ export function AppShell({
                 <SaungKebunWatermark className="absolute -right-6 -bottom-4 w-36 h-28" tone="cream" />
                 <div className="relative z-10 flex items-center justify-between gap-2.5">
                   <div className="flex items-center gap-3 min-w-0">
-                    <BrandLogo size="sm" variant="dark" className="shrink-0" />
+                    <BrandLogo
+                      size="sm"
+                      variant="cream"
+                      showWordmark={false}
+                      className="w-9 h-9 object-contain shrink-0"
+                    />
                     <div className="min-w-0">
                       <p className="font-serif-brand text-base font-bold text-[#FFFDF8] leading-tight truncate">
                         {brand?.app_name || 'e-Card Verifikasi'}
@@ -770,10 +780,10 @@ export function AppShell({
 
         {/* AREA KONTEN UTAMA FULL-WIDTH (tanpa max-w sempit di PC/Tablet; Mobile aman dengan pb-28+) */}
         <main
-          className={`flex-1 min-h-0 w-full max-w-none min-w-0 px-4 md:px-6 overflow-x-clip print:overflow-visible print:p-0 ${
+          className={`flex-1 min-h-0 w-full max-w-none min-w-0 px-4 md:px-5 lg:px-5 overflow-x-clip print:overflow-visible print:p-0 ${
             isFullHeightTableTab
               ? 'flex flex-col pt-3 pb-[calc(7.5rem+env(safe-area-inset-bottom,0px))] lg:pt-3 lg:pb-3 lg:overflow-hidden'
-              : 'pt-3 pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] lg:py-4 lg:pb-6 lg:overflow-y-auto saung-table-scroll'
+              : 'pt-3 pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] lg:py-4 lg:pb-8 lg:overflow-y-auto saung-table-scroll'
           }`}
         >
           <div
