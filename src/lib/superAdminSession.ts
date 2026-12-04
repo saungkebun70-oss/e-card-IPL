@@ -1,3 +1,4 @@
+export const SUPERADMIN_PRIMARY_PATH = '/superadmin';
 export const SUPERADMIN_CONSOLE_PATH = '/superadmin-console';
 export const SUPERADMIN_ROUTE_EVENT = 'saungkebun-superadmin-route-change';
 export const SUPERADMIN_SESSION_EVENT = 'saungkebun-superadmin-session-change';
@@ -173,17 +174,38 @@ export function clearSuperAdminSession(): void {
   notifySuperAdminSessionChange();
 }
 
+const SUPERADMIN_PATHS = [SUPERADMIN_PRIMARY_PATH, SUPERADMIN_CONSOLE_PATH] as const;
+
 export function isSuperAdminConsoleRoute(): boolean {
   if (typeof window === 'undefined') return false;
-  const normalizedPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
-  if (normalizedPath === SUPERADMIN_CONSOLE_PATH) return true;
+  const normalizedPath = (window.location.pathname || '/').replace(/\/+$/, '').toLowerCase() || '/';
+  if (
+    SUPERADMIN_PATHS.some(
+      (base) => normalizedPath === base || normalizedPath.startsWith(`${base}/`)
+    )
+  ) {
+    return true;
+  }
+
+  const normalizedHash = (window.location.hash || '')
+    .replace(/^#/, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+  if (
+    SUPERADMIN_PATHS.some(
+      (base) => normalizedHash === base || normalizedHash.startsWith(`${base}/`)
+    )
+  ) {
+    return true;
+  }
+
   try {
     const params = new URLSearchParams(window.location.search);
     if ((params.get('mode') || '').trim().toLowerCase() === 'superadmin') {
       return true;
     }
   } catch {
-    // Abaikan
+    // Abaikan jika URLSearchParams tidak tersedia
   }
   return false;
 }
@@ -191,12 +213,16 @@ export function isSuperAdminConsoleRoute(): boolean {
 export function navigateToSuperAdminConsole(): void {
   if (typeof window === 'undefined') return;
   try {
-    const nextUrl = SUPERADMIN_CONSOLE_PATH;
-    if (window.location.pathname !== nextUrl || window.location.search.includes('mode=')) {
-      window.history.pushState({}, '', nextUrl);
+    const normalizedPath = (window.location.pathname || '/').replace(/\/+$/, '').toLowerCase() || '/';
+    const targetUrl =
+      normalizedPath === SUPERADMIN_CONSOLE_PATH
+        ? SUPERADMIN_CONSOLE_PATH
+        : SUPERADMIN_PRIMARY_PATH;
+    if (window.location.pathname !== targetUrl || window.location.search.includes('mode=')) {
+      window.history.pushState({}, '', targetUrl);
     }
   } catch {
-    // Abaikan
+    // Abaikan jika history API dibatasi
   }
   window.dispatchEvent(new CustomEvent(SUPERADMIN_ROUTE_EVENT));
 }
@@ -207,7 +233,7 @@ export function navigateOutOfSuperAdminConsole(targetPath = '/'): void {
     const cleanTarget = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
     window.history.pushState({}, '', cleanTarget);
   } catch {
-    // Abaikan
+    // Abaikan jika history API dibatasi
   }
   window.dispatchEvent(new CustomEvent(SUPERADMIN_ROUTE_EVENT));
 }

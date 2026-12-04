@@ -145,16 +145,18 @@ export function LicenseKeyGuard({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
 
-  // Sinkronkan rute terisolasi /superadmin-console atau ?mode=superadmin
+  // Sinkronkan rute terisolasi /superadmin, /superadmin-console, atau ?mode=superadmin
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const syncRoute = () => {
       setIsSuperAdminRoute(isSuperAdminConsoleRoute());
     };
     window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
     window.addEventListener(SUPERADMIN_ROUTE_EVENT, syncRoute);
     return () => {
       window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
       window.removeEventListener(SUPERADMIN_ROUTE_EVENT, syncRoute);
     };
   }, []);
@@ -518,7 +520,7 @@ export function LicenseKeyGuard({
                 onClick={() => navigateToSuperAdminConsole()}
                 className="min-h-[30px] px-3 rounded-lg bg-[#FFFDF8] text-[#7A311E] hover:bg-[#F6F3EA] font-bold text-[11px] transition cursor-pointer"
               >
-                Kembali ke /superadmin-console
+                Kembali ke /superadmin
               </button>
             </div>
           </div>

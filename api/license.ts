@@ -848,16 +848,7 @@ async function inspectAppSystemConfig(): Promise<AppSystemConfig> {
   const localConfig = readServerSystemConfigStore();
   const supabaseCfg = getSupabaseServerConfig();
   if (supabaseCfg) {
-    const rpcRes = await callSupabaseRest(supabaseCfg, 'rpc/get_app_system_config', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
-    if (rpcRes.ok && rpcRes.data && typeof rpcRes.data === 'object') {
-      const sanitized = sanitizeSystemConfig(rpcRes.data, localConfig);
-      writeServerSystemConfigStore(sanitized);
-      return sanitized;
-    }
-
+    // 1. Jika service role tersedia, baca langsung baris global di public.app_system_config
     if (supabaseCfg.isServiceRole) {
       const tableRes = await callSupabaseRest(
         supabaseCfg,
@@ -871,24 +862,43 @@ async function inspectAppSystemConfig(): Promise<AppSystemConfig> {
       }
     }
 
-    // Fallback backward-compatible ke tabel app_remote_control jika migration_v25 belum dijalankan
-    const legacyRpc = await callSupabaseRest(supabaseCfg, 'rpc/get_remote_app_status', {
+    // 2. Baca via RPC get_remote_app_status() (membaca public.app_system_config id='global' & kompatibel dengan format lama)
+    const remoteRpc = await callSupabaseRest(supabaseCfg, 'rpc/get_remote_app_status', {
       method: 'POST',
       body: JSON.stringify({}),
     });
-    if (legacyRpc.ok && legacyRpc.data && typeof legacyRpc.data === 'object') {
-      const legacy = sanitizeRemoteControlState(legacyRpc.data);
+    if (remoteRpc.ok && remoteRpc.data && typeof remoteRpc.data === 'object') {
+      const raw = remoteRpc.data as Record<string, unknown>;
+      if (typeof raw.app_mode === 'string' || typeof raw.is_locked === 'boolean') {
+        const sanitized = sanitizeSystemConfig(raw, localConfig);
+        writeServerSystemConfigStore(sanitized);
+        return sanitized;
+      }
+      const legacy = sanitizeRemoteControlState(raw);
       const merged = sanitizeSystemConfig(
         {
           app_mode: legacy.appEnabled ? localConfig.app_mode : 'dev',
           is_locked: !legacy.appEnabled,
-          lock_message: legacy.disabledMessage ?? localConfig.lock_message,
+          lock_message:
+            (typeof raw.lockMessage === 'string' ? raw.lockMessage : legacy.disabledMessage) ??
+            localConfig.lock_message,
           updated_at: legacy.updatedAt ?? localConfig.updated_at,
         },
         localConfig
       );
       writeServerSystemConfigStore(merged);
       return merged;
+    }
+
+    // 3. Fallback ke RPC get_app_system_config()
+    const rpcRes = await callSupabaseRest(supabaseCfg, 'rpc/get_app_system_config', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    if (rpcRes.ok && rpcRes.data && typeof rpcRes.data === 'object') {
+      const sanitized = sanitizeSystemConfig(rpcRes.data, localConfig);
+      writeServerSystemConfigStore(sanitized);
+      return sanitized;
     }
   }
   return localConfig;

@@ -501,7 +501,7 @@ export function SuperAdminConsolePage({
           <div className="inline-flex items-center gap-2.5 text-[#FFFDF8]">
             <BrandLogo size="xs" variant="cream" showWordmark={false} enableDeveloperTap={false} />
             <span className="text-xs font-mono tracking-wider uppercase text-[#E5EEE3]/85">
-              /superadmin-console
+              /superadmin
             </span>
           </div>
           <button

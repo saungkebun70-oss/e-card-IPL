@@ -392,42 +392,89 @@ async function fetchDatabaseLicenseStatus(keyHash?: string): Promise<RemoteLicen
     const supabase = getSupabaseProbeClient({ role: 'anon' });
     if (supabase) {
       try {
-        const [{ data, error }, sysConfigRpc, remoteRpc] = await Promise.all([
+        const [{ data, error }, remoteRpc, sysConfigRpc] = await Promise.all([
           supabase.rpc('check_active_license_status', {
             p_key_hash: keyHash || null,
           }),
-          supabase.rpc('get_app_system_config'),
           supabase.rpc('get_remote_app_status'),
+          supabase.rpc('get_app_system_config'),
         ]);
 
         const cached = readStoredSystemConfig();
         let systemConfig = cached;
-        if (!sysConfigRpc.error && sysConfigRpc.data && typeof sysConfigRpc.data === 'object') {
-          systemConfig = sanitizeSystemConfigClient(sysConfigRpc.data, cached);
-        } else if (!remoteRpc.error && remoteRpc.data && typeof remoteRpc.data === 'object') {
-          const remotePayload = remoteRpc.data as {
+        let explicitRemoteEnabled: boolean | null = null;
+        let explicitRemoteMessage: string | null = null;
+
+        if (!remoteRpc.error && remoteRpc.data && typeof remoteRpc.data === 'object') {
+          const remotePayload = remoteRpc.data as Partial<AppSystemConfig> & {
             appEnabled?: boolean;
             disabledMessage?: string | null;
+            lockMessage?: string | null;
             updatedAt?: string | null;
           };
-          const appEnabled =
-            typeof remotePayload.appEnabled === 'boolean' ? remotePayload.appEnabled : true;
-          systemConfig = sanitizeSystemConfigClient(
-            {
-              app_mode: appEnabled ? cached.app_mode : 'dev',
-              is_locked: !appEnabled,
-              lock_message: remotePayload.disabledMessage ?? cached.lock_message,
-              updated_at: remotePayload.updatedAt ?? cached.updated_at,
-            },
-            cached
-          );
+          if (typeof remotePayload.appEnabled === 'boolean') {
+            explicitRemoteEnabled = remotePayload.appEnabled;
+          }
+          const rawRemoteMsg =
+            typeof remotePayload.disabledMessage === 'string' && remotePayload.disabledMessage.trim()
+              ? remotePayload.disabledMessage.trim()
+              : typeof remotePayload.lockMessage === 'string' && remotePayload.lockMessage.trim()
+                ? remotePayload.lockMessage.trim()
+                : typeof remotePayload.lock_message === 'string' && remotePayload.lock_message.trim()
+                  ? remotePayload.lock_message.trim()
+                  : null;
+          explicitRemoteMessage = rawRemoteMsg;
+
+          if (
+            typeof remotePayload.app_mode === 'string' ||
+            typeof remotePayload.is_locked === 'boolean'
+          ) {
+            systemConfig = sanitizeSystemConfigClient(
+              {
+                ...remotePayload,
+                lock_message:
+                  remotePayload.lock_message !== undefined
+                    ? remotePayload.lock_message
+                    : rawRemoteMsg,
+                updated_at: remotePayload.updated_at ?? remotePayload.updatedAt ?? cached.updated_at,
+              },
+              cached
+            );
+          } else {
+            const appEnabled = explicitRemoteEnabled ?? true;
+            systemConfig = sanitizeSystemConfigClient(
+              {
+                app_mode: appEnabled ? cached.app_mode : 'dev',
+                is_locked: !appEnabled,
+                lock_message: rawRemoteMsg ?? cached.lock_message,
+                updated_at: remotePayload.updatedAt ?? cached.updated_at,
+              },
+              cached
+            );
+          }
+        } else if (!sysConfigRpc.error && sysConfigRpc.data && typeof sysConfigRpc.data === 'object') {
+          systemConfig = sanitizeSystemConfigClient(sysConfigRpc.data, cached);
+        }
+
+        // Jika get_remote_app_status() masih versi lama tanpa app_mode, perkaya dengan get_app_system_config()
+        if (
+          !sysConfigRpc.error &&
+          sysConfigRpc.data &&
+          typeof sysConfigRpc.data === 'object' &&
+          (!remoteRpc.data ||
+            typeof (remoteRpc.data as Partial<AppSystemConfig>).app_mode !== 'string')
+        ) {
+          systemConfig = sanitizeSystemConfigClient(sysConfigRpc.data, systemConfig);
         }
 
         saveStoredSystemConfig(systemConfig);
-        const blocked =
+        const computedBlocked =
           systemConfig.app_mode === 'dev' ||
           systemConfig.is_locked ||
           isTrialConfigExpired(systemConfig);
+        const remoteAppEnabled =
+          explicitRemoteEnabled !== null ? explicitRemoteEnabled && !computedBlocked : !computedBlocked;
+        const remoteDisabledMessage = explicitRemoteMessage ?? systemConfig.lock_message;
 
         if (!error && data && typeof data === 'object') {
           const payload = data as {
@@ -444,14 +491,14 @@ async function fetchDatabaseLicenseStatus(keyHash?: string): Promise<RemoteLicen
             bootstrapAvailable: totalLicenses === 0,
             developerKeyConfigured: false,
             systemConfig,
-            remoteAppEnabled: !blocked,
-            remoteDisabledMessage: systemConfig.lock_message,
+            remoteAppEnabled,
+            remoteDisabledMessage,
             remoteControlUpdatedAt: systemConfig.updated_at,
             activeLicense: payload.license || null,
           };
         }
 
-        if (!sysConfigRpc.error || !remoteRpc.error) {
+        if (!remoteRpc.error || !sysConfigRpc.error) {
           return {
             reachable: true,
             hasActiveDatabaseLicense: systemConfig.app_mode === 'pro',
@@ -459,8 +506,8 @@ async function fetchDatabaseLicenseStatus(keyHash?: string): Promise<RemoteLicen
             bootstrapAvailable: false,
             developerKeyConfigured: false,
             systemConfig,
-            remoteAppEnabled: !blocked,
-            remoteDisabledMessage: systemConfig.lock_message,
+            remoteAppEnabled,
+            remoteDisabledMessage,
             remoteControlUpdatedAt: systemConfig.updated_at,
             activeLicense: null,
           };
