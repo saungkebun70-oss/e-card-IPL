@@ -47,6 +47,8 @@ export interface LicenseCheckResult {
 export interface LicenseActivationResult {
   ok: boolean;
   license?: ActiveLicenseRecord;
+  systemConfig?: AppSystemConfig;
+  activationTier?: 'pro_lifetime' | 'timed';
   error?: string;
 }
 
@@ -676,6 +678,8 @@ export async function verifyAndActivateLicense(
       ok?: boolean;
       error?: string;
       license?: Omit<ActiveLicenseRecord, 'source'>;
+      systemConfig?: AppSystemConfig;
+      activationTier?: 'pro_lifetime' | 'timed';
     };
 
     if (res.ok && payload.ok && payload.license) {
@@ -685,13 +689,33 @@ export async function verifyAndActivateLicense(
         source: 'database',
       };
       saveStoredLicense(saved);
-      return { ok: true, license: saved };
+      const nextSystemConfig = payload.systemConfig
+        ? sanitizeSystemConfigClient(payload.systemConfig, DEFAULT_SYSTEM_CONFIG)
+        : sanitizeSystemConfigClient(
+            {
+              app_mode: saved.expiresAt ? 'trial' : 'pro',
+              is_locked: false,
+              trial_expires_at: saved.expiresAt || null,
+              active_license_key: saved.licenseKeyMasked,
+              updated_at: new Date().toISOString(),
+            },
+            readStoredSystemConfig()
+          );
+      saveStoredSystemConfig(nextSystemConfig);
+      notifyRemoteControlBroadcast();
+      return {
+        ok: true,
+        license: saved,
+        systemConfig: nextSystemConfig,
+        activationTier:
+          payload.activationTier || (saved.expiresAt ? 'timed' : 'pro_lifetime'),
+      };
     }
 
     if (res.status >= 400 && res.status < 500) {
       return {
         ok: false,
-        error: payload.error || 'License key tidak valid atau tidak terdaftar.',
+        error: payload.error || 'Key aktivasi tidak valid atau tidak terdaftar.',
       };
     }
   } catch {
@@ -1147,11 +1171,19 @@ export async function createDeveloperLicenseKey(
   devToken: string,
   holderName?: string,
   customKey?: string,
-  activateImmediately = false
+  activateImmediately = false,
+  options?: {
+    keyType?: 'pro_lifetime' | 'timed';
+    durationDays?: number;
+    expiresAt?: string | null;
+  }
 ): Promise<{
   ok: boolean;
   generatedKey?: string;
+  license?: Omit<ActiveLicenseRecord, 'source'>;
   systemConfig?: AppSystemConfig;
+  supabaseSynced?: boolean;
+  syncWarning?: string;
   licenses?: DeveloperLicenseRecord[];
   error?: string;
 }> {
@@ -1169,6 +1201,9 @@ export async function createDeveloperLicenseKey(
         holderName: holderName?.trim() || undefined,
         licenseKey: customKey?.trim() || undefined,
         activateImmediately,
+        keyType: options?.keyType || 'pro_lifetime',
+        durationDays: options?.durationDays,
+        expiresAt: options?.expiresAt ?? undefined,
       }),
       signal: controller.signal,
     });
@@ -1177,7 +1212,10 @@ export async function createDeveloperLicenseKey(
     const payload = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       generatedKey?: string;
+      license?: Omit<ActiveLicenseRecord, 'source'>;
       systemConfig?: AppSystemConfig;
+      supabaseSynced?: boolean;
+      syncWarning?: string;
       licenses?: DeveloperLicenseRecord[];
       error?: string;
     };
@@ -1195,7 +1233,10 @@ export async function createDeveloperLicenseKey(
     return {
       ok: true,
       generatedKey: payload.generatedKey,
+      license: payload.license,
       systemConfig: payload.systemConfig,
+      supabaseSynced: payload.supabaseSynced,
+      syncWarning: payload.syncWarning,
       licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
     };
   } catch {

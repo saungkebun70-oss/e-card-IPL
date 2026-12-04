@@ -1055,10 +1055,39 @@ async function persistAppSystemConfig(
   if (!supabaseCfg) {
     supabaseSynced = true;
   } else if (!supabaseCfg.isServiceRole) {
-    supabaseSynced = false;
-    syncWarning =
-      supabaseCfg.keyDiagnostic ||
-      'SUPABASE_SERVICE_ROLE_KEY belum diatur dengan kunci service_role yang benar di server.';
+    // Fallback aman via RPC terautentikasi master_key_hash jika sudah dipasang di Supabase
+    const masterHash = parseConfiguredMasterKeyHash();
+    if (masterHash) {
+      const rpcFallback = await callSupabaseRest(
+        supabaseCfg,
+        'rpc/set_app_system_config_with_master_hash',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            p_master_key_hash: masterHash,
+            p_app_mode: nextConfig.app_mode,
+            p_is_locked: nextConfig.is_locked,
+            p_lock_message: nextConfig.lock_message,
+            p_trial_expires_at: nextConfig.trial_expires_at,
+            p_active_license_key: nextConfig.active_license_key,
+          }),
+        }
+      );
+      if (
+        rpcFallback.ok &&
+        rpcFallback.data &&
+        typeof rpcFallback.data === 'object' &&
+        (rpcFallback.data as { ok?: boolean }).ok === true
+      ) {
+        supabaseSynced = true;
+      }
+    }
+
+    if (!supabaseSynced) {
+      syncWarning =
+        supabaseCfg.keyDiagnostic ||
+        'SUPABASE_SERVICE_ROLE_KEY belum diatur dengan kunci service_role yang benar di server.';
+    }
   } else {
     const payload = {
       id: 'global',
@@ -1488,6 +1517,19 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     return;
   }
 
+  const applyLicenseToSystemConfig = async (license: {
+    licenseKeyMasked: string;
+    expiresAt: string | null;
+  }) => {
+    const isTimed = Boolean(license.expiresAt);
+    return persistAppSystemConfig({
+      app_mode: isTimed ? 'trial' : 'pro',
+      is_locked: false,
+      trial_expires_at: isTimed ? license.expiresAt : null,
+      active_license_key: license.licenseKeyMasked,
+    });
+  };
+
   if (action === 'dev_create_key') {
     if (!verifyDeveloperBearerToken(req)) {
       res.status(401).json({
@@ -1515,15 +1557,53 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
         ? body.holderName.trim().slice(0, 100)
         : 'Perumahan Saung Kebun';
 
+    const requestedKeyType =
+      typeof body.keyType === 'string' ? body.keyType.trim().toLowerCase() : '';
+    const rawDurationDays =
+      typeof body.durationDays === 'number'
+        ? body.durationDays
+        : typeof body.durationDays === 'string' && body.durationDays.trim()
+          ? Number(body.durationDays)
+          : NaN;
+    const rawExpiresAt =
+      typeof body.expiresAt === 'string' && body.expiresAt.trim() ? body.expiresAt.trim() : null;
+
+    let resolvedExpiresAt: string | null = null;
+    if (requestedKeyType === 'timed' || rawExpiresAt || (Number.isFinite(rawDurationDays) && rawDurationDays > 0)) {
+      if (rawExpiresAt) {
+        const parsedIso = normalizeIsoTimestampOrNull(rawExpiresAt);
+        if (!parsedIso || Date.parse(parsedIso) <= Date.now()) {
+          res.status(400).json({
+            ok: false,
+            error: 'Tanggal berakhir Key Aktivasi Berjangka harus valid dan di masa mendatang.',
+          });
+          return;
+        }
+        resolvedExpiresAt = parsedIso;
+      } else if (Number.isFinite(rawDurationDays) && rawDurationDays >= 1 && rawDurationDays <= 3650) {
+        resolvedExpiresAt = new Date(
+          Date.now() + Math.round(rawDurationDays) * 24 * 60 * 60 * 1000
+        ).toISOString();
+      } else {
+        res.status(400).json({
+          ok: false,
+          error: 'Tentukan durasi (1–3650 hari) atau tanggal berakhir untuk Key Aktivasi Berjangka.',
+        });
+        return;
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const record: StoredServerLicense = {
       licenseKeyHash: sha256Hex(generatedKey),
       licenseKeyMasked: maskLicenseKey(generatedKey),
       holderName: customHolder,
       status: 'active',
-      deviceLabel: 'Dibuat dari Konsol Super Admin',
+      deviceLabel: resolvedExpiresAt
+        ? 'Key Aktivasi Berjangka (Super Admin)'
+        : 'Key Aktivasi Pro Selamanya (Super Admin)',
       activatedAt: nowIso,
-      expiresAt: null,
+      expiresAt: resolvedExpiresAt,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -1533,11 +1613,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     let supabaseSynced = true;
     let syncWarning: string | undefined;
     if (body.activateImmediately === true) {
-      const persisted = await persistAppSystemConfig({
-        app_mode: 'pro',
-        is_locked: false,
-        active_license_key: record.licenseKeyMasked,
-      });
+      const persisted = await applyLicenseToSystemConfig(record);
       systemConfig = persisted.systemConfig;
       supabaseSynced = persisted.supabaseSynced;
       syncWarning = persisted.syncWarning;
@@ -1582,6 +1658,14 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       return;
     }
 
+    if (target.status === 'expired' || isExpired(target.expiresAt)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Key aktivasi berjangka ini sudah kedaluwarsa. Buat key baru untuk mengaktifkan.',
+      });
+      return;
+    }
+
     const nowIso = new Date().toISOString();
     const updatedRecord: StoredServerLicense = {
       ...target,
@@ -1591,11 +1675,9 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     };
     await persistLicenseToDatabaseAndStore(updatedRecord);
 
-    const { systemConfig, supabaseSynced, syncWarning } = await persistAppSystemConfig({
-      app_mode: 'pro',
-      is_locked: false,
-      active_license_key: updatedRecord.licenseKeyMasked,
-    });
+    const { systemConfig, supabaseSynced, syncWarning } = await applyLicenseToSystemConfig(
+      updatedRecord
+    );
     const licenses = await inspectAllLicensesForDeveloper();
 
     res.status(200).json({
@@ -1850,9 +1932,12 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       updatedAt: nowIso,
     };
     await persistLicenseToDatabaseAndStore(record);
+    const { systemConfig } = await applyLicenseToSystemConfig(record);
     res.status(200).json({
       ok: true,
       license: toPublicLicense(record),
+      systemConfig,
+      activationTier: 'pro_lifetime',
     });
     return;
   }
@@ -1873,14 +1958,17 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       updatedAt: nowIso,
     };
     await persistLicenseToDatabaseAndStore(record);
+    const { systemConfig } = await applyLicenseToSystemConfig(record);
     res.status(200).json({
       ok: true,
       license: toPublicLicense(record),
+      systemConfig,
+      activationTier: 'pro_lifetime',
     });
     return;
   }
 
-  // 2. Cek kecocokan terhadap database Supabase / RPC / server store
+  // 3. Cek kecocokan terhadap database Supabase / RPC / server store
   const supabaseCfg = getSupabaseServerConfig();
   if (supabaseCfg) {
     const rpcRes = await callSupabaseRest(supabaseCfg, 'rpc/verify_and_activate_license', {
@@ -1908,7 +1996,13 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
           createdAt: payload.license.activatedAt,
           updatedAt: new Date().toISOString(),
         });
-        res.status(200).json({ ok: true, license: payload.license });
+        const { systemConfig } = await applyLicenseToSystemConfig(payload.license);
+        res.status(200).json({
+          ok: true,
+          license: payload.license,
+          systemConfig,
+          activationTier: payload.license.expiresAt ? 'timed' : 'pro_lifetime',
+        });
         return;
       }
       if (payload.error && !payload.error.includes('tidak terdaftar')) {
@@ -1928,12 +2022,18 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     return;
   }
   if (dbCheck.matchedStatus === 'active' && dbCheck.activeLicense) {
-    res.status(200).json({ ok: true, license: dbCheck.activeLicense });
+    const { systemConfig } = await applyLicenseToSystemConfig(dbCheck.activeLicense);
+    res.status(200).json({
+      ok: true,
+      license: dbCheck.activeLicense,
+      systemConfig,
+      activationTier: dbCheck.activeLicense.expiresAt ? 'timed' : 'pro_lifetime',
+    });
     return;
   }
 
   res.status(401).json({
     ok: false,
-    error: 'License key tidak valid atau tidak terdaftar.',
+    error: 'Key aktivasi tidak valid atau tidak terdaftar.',
   });
 }

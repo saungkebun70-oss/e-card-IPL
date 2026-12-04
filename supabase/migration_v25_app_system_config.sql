@@ -175,3 +175,113 @@ grant execute on function public.get_app_system_config() to anon, authenticated;
 
 revoke all on function public.get_remote_app_status() from public;
 grant execute on function public.get_remote_app_status() to anon, authenticated;
+
+-- Tabel rahasia privat khusus server (ZERO policy untuk anon/authenticated)
+-- Opsional: simpan SHA-256 hex dari DEVELOPER_MASTER_KEY agar API server tetap bisa
+-- memperbarui public.app_system_config secara aman melalui RPC terautentikasi.
+create table if not exists public.app_superadmin_secrets (
+  id text primary key default 'global' check (id = 'global'),
+  master_key_hash text not null,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.app_superadmin_secrets enable row level security;
+revoke all on table public.app_superadmin_secrets from anon, authenticated, public;
+grant select, insert, update on table public.app_superadmin_secrets to service_role;
+
+create or replace function public.set_app_system_config_with_master_hash(
+  p_master_key_hash text,
+  p_app_mode text,
+  p_is_locked boolean,
+  p_lock_message text default null,
+  p_trial_expires_at timestamptz default null,
+  p_active_license_key text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_expected_hash text;
+  v_clean_mode text;
+  v_clean_locked boolean;
+  v_now timestamptz := now();
+  v_app_enabled boolean;
+begin
+  select lower(trim(master_key_hash))
+    into v_expected_hash
+    from public.app_superadmin_secrets
+   where id = 'global'
+   limit 1;
+
+  if v_expected_hash is null or length(v_expected_hash) <> 64 then
+    return jsonb_build_object('ok', false, 'error', 'master_hash_not_configured');
+  end if;
+
+  if p_master_key_hash is null or lower(trim(p_master_key_hash)) <> v_expected_hash then
+    return jsonb_build_object('ok', false, 'error', 'unauthorized');
+  end if;
+
+  v_clean_mode := lower(trim(coalesce(p_app_mode, 'trial')));
+  if v_clean_mode not in ('pro', 'trial', 'dev') then
+    return jsonb_build_object('ok', false, 'error', 'invalid_app_mode');
+  end if;
+
+  v_clean_locked := case
+    when v_clean_mode = 'dev' then true
+    else coalesce(p_is_locked, false)
+  end;
+
+  insert into public.app_system_config (
+    id,
+    app_mode,
+    is_locked,
+    lock_message,
+    trial_expires_at,
+    active_license_key,
+    updated_at
+  )
+  values (
+    'global',
+    v_clean_mode,
+    v_clean_locked,
+    p_lock_message,
+    p_trial_expires_at,
+    p_active_license_key,
+    v_now
+  )
+  on conflict (id) do update
+    set app_mode = excluded.app_mode,
+        is_locked = excluded.is_locked,
+        lock_message = excluded.lock_message,
+        trial_expires_at = excluded.trial_expires_at,
+        active_license_key = excluded.active_license_key,
+        updated_at = excluded.updated_at;
+
+  v_app_enabled := not (
+    v_clean_mode = 'dev'
+    or v_clean_locked
+    or (v_clean_mode = 'trial' and p_trial_expires_at is not null and p_trial_expires_at <= v_now)
+  );
+
+  begin
+    insert into public.app_remote_control (id, app_enabled, disabled_message, updated_at)
+    values ('global', v_app_enabled, p_lock_message, v_now)
+    on conflict (id) do update
+      set app_enabled = excluded.app_enabled,
+          disabled_message = excluded.disabled_message,
+          updated_at = excluded.updated_at;
+  exception
+    when undefined_table then null;
+  end;
+
+  return jsonb_build_object(
+    'ok', true,
+    'systemConfig', public.get_app_system_config()
+  );
+end;
+$$;
+
+revoke all on function public.set_app_system_config_with_master_hash(text, text, boolean, text, timestamptz, text) from public;
+grant execute on function public.set_app_system_config_with_master_hash(text, text, boolean, text, timestamptz, text) to anon, authenticated, service_role;

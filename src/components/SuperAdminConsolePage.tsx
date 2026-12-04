@@ -114,8 +114,16 @@ export function SuperAdminConsolePage({
   const [lockMessageInput, setLockMessageInput] = useState('');
   const [trialExpiryInput, setTrialExpiryInput] = useState('');
   const [holderInput, setHolderInput] = useState('Perumahan Saung Kebun');
+  const [newKeyType, setNewKeyType] = useState<'pro_lifetime' | 'timed'>('pro_lifetime');
+  const [newKeyDurationDays, setNewKeyDurationDays] = useState<number>(30);
+  const [newKeyCustomExpiry, setNewKeyCustomExpiry] = useState<string>('');
   const [newlyGeneratedKey, setNewlyGeneratedKey] = useState<string | null>(null);
+  const [newlyGeneratedMeta, setNewlyGeneratedMeta] = useState<{
+    keyType: 'pro_lifetime' | 'timed';
+    expiresAt: string | null;
+  } | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
+  const [copiedSql, setCopiedSql] = useState(false);
 
   // Status aksi
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -475,16 +483,34 @@ export function SuperAdminConsolePage({
 
   const handleCreateKey = async (activateImmediately = false) => {
     if (!devToken || busyAction) return;
+
+    let customExpiresIso: string | null = null;
+    if (newKeyType === 'timed' && newKeyCustomExpiry.trim()) {
+      const parsed = new Date(newKeyCustomExpiry);
+      if (!Number.isFinite(parsed.getTime()) || parsed.getTime() <= Date.now()) {
+        setErrorMsg('Tanggal berakhir Key Berjangka harus lebih dari waktu sekarang.');
+        return;
+      }
+      customExpiresIso = parsed.toISOString();
+    }
+
     setBusyAction(activateImmediately ? 'create_activate_key' : 'create_key');
     setErrorMsg(null);
     setSuccessMsg(null);
     setNewlyGeneratedKey(null);
+    setNewlyGeneratedMeta(null);
     try {
       const res = await createDeveloperLicenseKey(
         devToken,
         holderInput,
         undefined,
-        activateImmediately
+        activateImmediately,
+        {
+          keyType: newKeyType,
+          durationDays:
+            newKeyType === 'timed' && !customExpiresIso ? newKeyDurationDays : undefined,
+          expiresAt: newKeyType === 'timed' ? customExpiresIso : null,
+        }
       );
       if (!res.ok || !res.generatedKey) {
         if (res.error?.includes('berakhir') || res.error?.includes('tidak valid')) {
@@ -494,13 +520,26 @@ export function SuperAdminConsolePage({
         }
         return;
       }
+
+      const resolvedExpiresAt = res.license?.expiresAt ?? customExpiresIso ?? null;
+      const resolvedType: 'pro_lifetime' | 'timed' = resolvedExpiresAt ? 'timed' : 'pro_lifetime';
+
       setNewlyGeneratedKey(res.generatedKey);
+      setNewlyGeneratedMeta({
+        keyType: resolvedType,
+        expiresAt: resolvedExpiresAt,
+      });
       setCopiedKey(false);
+      setSyncWarning(res.syncWarning || null);
       applySnapshot(res.systemConfig || systemConfig, res.licenses || licenses);
       setSuccessMsg(
         activateImmediately
-          ? 'License key baru dibuat dan langsung diaktifkan ke Versi Pro.'
-          : 'License key baru berhasil dibuat dan tersimpan di server.'
+          ? resolvedType === 'timed'
+            ? `Key Aktivasi Berjangka dibuat dan langsung diaktifkan hingga ${formatReadableDateTime(resolvedExpiresAt)}.`
+            : 'Key Pro (Aktif Selamanya) dibuat dan langsung diaktifkan ke Versi Pro.'
+          : resolvedType === 'timed'
+            ? `Key Aktivasi Berjangka berhasil dibuat (berlaku s.d. ${formatReadableDateTime(resolvedExpiresAt)}). Salin key untuk dikirim ke pengguna.`
+            : 'Key Pro (Aktif Selamanya) berhasil dibuat. Salin key untuk dikirim ke pengguna.'
       );
     } finally {
       setBusyAction(null);
@@ -523,7 +562,12 @@ export function SuperAdminConsolePage({
         return;
       }
       applySnapshot(res.systemConfig || systemConfig, res.licenses || licenses);
-      setSuccessMsg('License key diaktifkan dan aplikasi dialihkan ke Versi Pro.');
+      const isTimedActivated = Boolean(res.systemConfig?.trial_expires_at);
+      setSuccessMsg(
+        isTimedActivated
+          ? `Key Aktivasi Berjangka diaktifkan (berlaku s.d. ${formatReadableDateTime(res.systemConfig?.trial_expires_at ?? null)}).`
+          : 'Key Pro (Aktif Selamanya) diaktifkan dan aplikasi dialihkan ke Versi Pro.'
+      );
     } finally {
       setBusyAction(null);
     }
@@ -579,6 +623,19 @@ export function SuperAdminConsolePage({
       await navigator.clipboard.writeText(newlyGeneratedKey);
       setCopiedKey(true);
       window.setTimeout(() => setCopiedKey(false), 2500);
+    } catch {
+      // Abaikan bila clipboard dibatasi
+    }
+  };
+
+  const syncUnlockSql = `UPDATE public.app_system_config SET app_mode = '${systemConfig.app_mode}', is_locked = ${systemConfig.is_locked ? 'true' : 'false'}, updated_at = now() WHERE id = 'global';`;
+
+  const handleCopySyncSql = async () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(syncUnlockSql);
+      setCopiedSql(true);
+      window.setTimeout(() => setCopiedSql(false), 2500);
     } catch {
       // Abaikan bila clipboard dibatasi
     }
@@ -911,17 +968,24 @@ export function SuperAdminConsolePage({
           >
             <div className="flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 text-[#9E6A1C] shrink-0 mt-0.5" />
-              <div className="space-y-1 min-w-0">
+              <div className="space-y-2 min-w-0 flex-1">
                 <p className="font-bold">Sinkronisasi ke Database Supabase Belum Aktif</p>
                 <p className="text-xs leading-relaxed">{syncWarning}</p>
-                <p className="text-[11px] leading-relaxed opacity-90">
-                  Agar akun publik (Warga, Keamanan, Pengurus) di Vercel &amp; semua perangkat
-                  langsung terbuka, tambahkan <span className="font-mono font-bold">SUPABASE_SERVICE_ROLE_KEY</span>{' '}
-                  di Environment Variables Vercel lalu redeploy, atau jalankan SQL berikut di
-                  Supabase SQL Editor:
-                </p>
-                <pre className="mt-1 p-2.5 rounded-xl bg-[#FFFDF8]/90 border border-[#E2C285] text-[11px] font-mono text-[#1B271B] overflow-x-auto select-all whitespace-pre-wrap">
-                  {`UPDATE public.app_system_config SET app_mode = '${systemConfig.app_mode}', is_locked = ${systemConfig.is_locked ? 'true' : 'false'}, updated_at = now() WHERE id = 'global';`}
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="text-[11px] font-semibold">
+                    Atau jalankan SQL berikut di Supabase SQL Editor:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopySyncSql()}
+                    className="min-h-[30px] px-2.5 rounded-lg bg-[#FFFDF8] hover:bg-[#F6F3EA] border border-[#D4B072] text-[#4A3410] text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    {copiedSql ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedSql ? 'Tersalin' : 'Salin SQL'}</span>
+                  </button>
+                </div>
+                <pre className="p-2.5 rounded-xl bg-[#FFFDF8]/90 border border-[#E2C285] text-[11px] font-mono text-[#1B271B] overflow-x-auto select-all whitespace-pre-wrap">
+                  {syncUnlockSql}
                 </pre>
               </div>
             </div>
@@ -1300,7 +1364,138 @@ export function SuperAdminConsolePage({
           </div>
 
           {/* Generator Key Baru */}
-          <div className="rounded-2xl bg-[#F6F3EA] border border-[#E6E2D6] p-4 space-y-3">
+          <div className="rounded-2xl bg-[#F6F3EA] border border-[#E6E2D6] p-4 space-y-3.5">
+            {/* Pilihan Jenis Key Aktivasi */}
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-[#243825]">
+                Pilih Jenis Key Aktivasi untuk Akun Publik (Admin, Warga &amp; Keamanan)
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => {
+                    setNewKeyType('pro_lifetime');
+                    setNewKeyCustomExpiry('');
+                  }}
+                  className={`text-left rounded-2xl border p-3.5 transition cursor-pointer ${
+                    newKeyType === 'pro_lifetime'
+                      ? 'border-[#2B3F29] bg-[#E5EEE3]/70 ring-1 ring-[#2B3F29]'
+                      : 'border-[#D9D4C5] bg-[#FFFDF8] hover:border-[#2B3F29]/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1B271B]">
+                      <ShieldCheck className="w-4 h-4 text-[#2B3F29]" />
+                      Key Pro (Aktif Selamanya)
+                    </span>
+                    {newKeyType === 'pro_lifetime' && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#2B3F29] text-[#FFFDF8]">
+                        Dipilih
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[#4A554A] mt-1 leading-relaxed">
+                    Membuka seluruh portal secara permanen ke Versi Pro tanpa batas waktu.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => setNewKeyType('timed')}
+                  className={`text-left rounded-2xl border p-3.5 transition cursor-pointer ${
+                    newKeyType === 'timed'
+                      ? 'border-[#B6812D] bg-[#F4E4C4]/60 ring-1 ring-[#B6812D]'
+                      : 'border-[#D9D4C5] bg-[#FFFDF8] hover:border-[#B6812D]/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1B271B]">
+                      <Clock className="w-4 h-4 text-[#7A5418]" />
+                      Key Aktivasi Berjangka
+                    </span>
+                    {newKeyType === 'timed' && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#7A5418] text-[#FFFDF8]">
+                        Dipilih
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[#4A554A] mt-1 leading-relaxed">
+                    Mengaktifkan aplikasi sesuai durasi tertentu dan otomatis terkunci saat habis.
+                  </p>
+                </button>
+              </div>
+            </div>
+
+            {/* Pengaturan Durasi untuk Key Aktivasi Berjangka */}
+            {newKeyType === 'timed' && (
+              <div className="rounded-xl bg-[#FFFDF8] border border-[#E2C285] p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#5C4114] inline-flex items-center gap-1.5">
+                    <CalendarClock className="w-4 h-4 text-[#7A5418]" />
+                    Masa Berlaku Key Berjangka
+                  </span>
+                  <span className="text-[11px] text-[#6E786D]">
+                    {newKeyCustomExpiry
+                      ? `Kustom s.d. ${formatReadableDateTime(new Date(newKeyCustomExpiry).toISOString())}`
+                      : `Preset: ${newKeyDurationDays} hari sejak dibuat`}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {[7, 30, 90, 180, 365].map((days) => {
+                    const isSelected = !newKeyCustomExpiry && newKeyDurationDays === days;
+                    return (
+                      <button
+                        key={days}
+                        type="button"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => {
+                          setNewKeyDurationDays(days);
+                          setNewKeyCustomExpiry('');
+                        }}
+                        className={`min-h-[34px] px-3 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                          isSelected
+                            ? 'border-[#7A5418] bg-[#F4E4C4] text-[#4A3410]'
+                            : 'border-[#D9D4C5] bg-[#F6F3EA] hover:bg-[#EFE9DA] text-[#243825]'
+                        }`}
+                      >
+                        {days === 365 ? '1 Tahun (365 Hari)' : `${days} Hari`}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="new-key-custom-expiry"
+                    className="block text-[11px] font-semibold text-[#5C4114]"
+                  >
+                    Atau Pilih Tanggal &amp; Jam Berakhir Kustom (opsional)
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      id="new-key-custom-expiry"
+                      type="datetime-local"
+                      value={newKeyCustomExpiry}
+                      onChange={(e) => setNewKeyCustomExpiry(e.target.value)}
+                      className="flex-1 min-h-[40px] px-3 rounded-xl border border-[#D9D4C5] bg-[#FFFDF8] text-xs sm:text-sm text-[#1B271B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7A5418]"
+                    />
+                    {newKeyCustomExpiry && (
+                      <button
+                        type="button"
+                        onClick={() => setNewKeyCustomExpiry('')}
+                        className="min-h-[40px] px-3 rounded-xl border border-[#D9D4C5] bg-[#F6F3EA] hover:bg-[#EFE9DA] text-xs font-semibold text-[#4A554A] cursor-pointer"
+                      >
+                        Pakai Preset Hari
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-2.5">
               <input
                 type="text"
@@ -1320,7 +1515,7 @@ export function SuperAdminConsolePage({
                 ) : (
                   <Plus className="w-4 h-4" />
                 )}
-                <span>Buat Key Baru</span>
+                <span>{newKeyType === 'timed' ? 'Buat Key Berjangka' : 'Buat Key Pro'}</span>
               </button>
               <button
                 type="button"
@@ -1333,16 +1528,31 @@ export function SuperAdminConsolePage({
                 ) : (
                   <Sparkles className="w-4 h-4" />
                 )}
-                <span>Buat &amp; Aktifkan Pro</span>
+                <span>
+                  {newKeyType === 'timed' ? 'Buat & Aktifkan Berjangka' : 'Buat & Aktifkan Pro'}
+                </span>
               </button>
             </div>
 
             {newlyGeneratedKey && (
               <div className="rounded-2xl bg-[#FFFDF8] border border-[#2B3F29]/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                  <p className="text-[11px] font-bold text-[#2B3F29]">
-                    License Key Baru Berhasil Dibuat (simpan salinan ini sekarang):
-                  </p>
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-[11px] font-bold text-[#2B3F29]">
+                      Key Aktivasi Berhasil Dibuat (berikan ke Admin, Warga, atau Keamanan):
+                    </p>
+                    <span
+                      className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md ${
+                        newlyGeneratedMeta?.keyType === 'timed'
+                          ? 'bg-[#F4E4C4] text-[#5C4114]'
+                          : 'bg-[#E5EEE3] text-[#243825]'
+                      }`}
+                    >
+                      {newlyGeneratedMeta?.keyType === 'timed'
+                        ? `Berjangka · s.d. ${formatReadableDateTime(newlyGeneratedMeta.expiresAt)}`
+                        : 'Pro · Aktif Selamanya'}
+                    </span>
+                  </div>
                   <p className="font-mono text-sm sm:text-base font-bold tracking-wider text-[#1B271B] select-all">
                     {newlyGeneratedKey}
                   </p>
@@ -1369,8 +1579,9 @@ export function SuperAdminConsolePage({
 
             {licenses.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-[#D9D4C5] bg-[#F6F3EA]/60 p-6 text-center text-xs text-[#6E786D]">
-                Belum ada license key terdaftar. Gunakan tombol &ldquo;Buat Key Baru&rdquo; di atas
-                untuk menghasilkan license key <span className="font-mono">SK-XXXX-XXXX-XXXX</span>.
+                Belum ada license key terdaftar. Gunakan generator di atas untuk membuat Key Pro
+                (Aktif Selamanya) atau Key Berjangka berformat{' '}
+                <span className="font-mono">SK-XXXX-XXXX-XXXX</span>.
               </div>
             ) : (
               <div className="divide-y divide-[#EAE5D9] rounded-2xl border border-[#E6E2D6] overflow-hidden bg-[#FFFDF8]">
@@ -1378,6 +1589,10 @@ export function SuperAdminConsolePage({
                   const isCurrentActiveKey =
                     systemConfig.active_license_key === item.licenseKeyMasked &&
                     item.status === 'active';
+                  const isTimedKey = Boolean(item.expiresAt);
+                  const expiresAtMs = item.expiresAt ? Date.parse(item.expiresAt) : NaN;
+                  const isTimedExpired =
+                    isTimedKey && Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now();
                   return (
                     <div
                       key={item.licenseKeyHash}
@@ -1390,20 +1605,35 @@ export function SuperAdminConsolePage({
                           </span>
                           <span
                             className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md ${
-                              item.status === 'active'
+                              item.status === 'active' && !isTimedExpired
                                 ? 'bg-[#E5EEE3] text-[#243825]'
                                 : item.status === 'revoked'
                                   ? 'bg-[#C87058]/15 text-[#7A311E]'
                                   : 'bg-[#EAE5D9] text-[#4A554A]'
                             }`}
                           >
-                            {item.status === 'active'
-                              ? isCurrentActiveKey
-                                ? 'Aktif Terpasang'
-                                : 'Aktif'
-                              : item.status === 'revoked'
-                                ? 'Dicabut'
-                                : 'Kedaluwarsa'}
+                            {item.status === 'revoked'
+                              ? 'Dicabut'
+                              : isTimedExpired || item.status === 'expired'
+                                ? 'Kedaluwarsa'
+                                : isCurrentActiveKey
+                                  ? 'Aktif Terpasang'
+                                  : 'Aktif'}
+                          </span>
+                          <span
+                            className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md ${
+                              !isTimedKey
+                                ? 'bg-[#2B3F29]/10 text-[#243825]'
+                                : isTimedExpired
+                                  ? 'bg-[#C87058]/15 text-[#7A311E]'
+                                  : 'bg-[#F4E4C4] text-[#5C4114]'
+                            }`}
+                          >
+                            {!isTimedKey
+                              ? 'Pro · Aktif Selamanya'
+                              : isTimedExpired
+                                ? `Berjangka · Kedaluwarsa (${formatReadableDateTime(item.expiresAt)})`
+                                : `Berjangka · s.d. ${formatReadableDateTime(item.expiresAt)}`}
                           </span>
                         </div>
                         <p className="text-xs text-[#4A554A] truncate">
@@ -1414,7 +1644,7 @@ export function SuperAdminConsolePage({
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          disabled={Boolean(busyAction) || isCurrentActiveKey}
+                          disabled={Boolean(busyAction) || isCurrentActiveKey || isTimedExpired}
                           onClick={() => void handleActivateKey(item.licenseKeyHash)}
                           className="min-h-[36px] px-3 rounded-xl bg-[#E5EEE3] hover:bg-[#D5E6D2] disabled:opacity-50 text-[#243825] text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
                         >
