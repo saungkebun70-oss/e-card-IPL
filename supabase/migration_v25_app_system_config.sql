@@ -47,6 +47,17 @@ create policy "Allow public read app system config"
   to anon, authenticated
   using (true);
 
+drop policy if exists "Allow service role manage app system config" on public.app_system_config;
+create policy "Allow service role manage app system config"
+  on public.app_system_config
+  for all
+  to service_role
+  using (true)
+  with check (true);
+
+grant select on table public.app_system_config to anon, authenticated;
+grant select, insert, update on table public.app_system_config to service_role;
+
 do $$
 begin
   alter publication supabase_realtime add table public.app_system_config;

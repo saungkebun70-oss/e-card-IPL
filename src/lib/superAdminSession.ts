@@ -163,6 +163,15 @@ export async function loadEncryptedSuperAdminSession(): Promise<DecryptedSuperAd
   }
 }
 
+export function hasStoredSuperAdminSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return Boolean(window.sessionStorage.getItem(SESSION_STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
+
 export function clearSuperAdminSession(options?: { silent?: boolean }): void {
   if (typeof window === 'undefined') return;
   let hadSession = false;

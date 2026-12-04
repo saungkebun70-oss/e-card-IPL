@@ -209,9 +209,10 @@ export function SuperAdminConsolePage({
       setDevToken(storedResult.token);
       setSessionExpiresAt(storedResult.expiresAt);
       setSyncWarning(
-        statusResult.snapshot.supabaseServiceRoleConfigured === false
-          ? 'SUPABASE_SERVICE_ROLE_KEY belum diatur di server. Perubahan mode berlaku di server ini, namun belum otomatis menulis ke tabel public.app_system_config di Supabase.'
-          : null
+        statusResult.snapshot.supabaseKeyDiagnostic ||
+          (statusResult.snapshot.supabaseServiceRoleConfigured === false
+            ? 'SUPABASE_SERVICE_ROLE_KEY belum diatur dengan kunci service_role yang benar di server.'
+            : null)
       );
       applySnapshot(
         statusResult.snapshot.systemConfig || DEFAULT_SYSTEM_CONFIG,
@@ -283,9 +284,10 @@ export function SuperAdminConsolePage({
       setSessionExpiresAt(res.expiresAt || null);
       setMasterInput('');
       setSyncWarning(
-        res.snapshot.supabaseServiceRoleConfigured === false
-          ? 'SUPABASE_SERVICE_ROLE_KEY belum diatur di server. Perubahan mode berlaku di server ini, namun belum otomatis menulis ke tabel public.app_system_config di Supabase.'
-          : null
+        res.snapshot.supabaseKeyDiagnostic ||
+          (res.snapshot.supabaseServiceRoleConfigured === false
+            ? 'SUPABASE_SERVICE_ROLE_KEY belum diatur dengan kunci service_role yang benar di server.'
+            : null)
       );
       applySnapshot(res.snapshot.systemConfig, res.snapshot.licenses, { notifyParent: true });
       setSuccessMsg('Autentikasi Super Admin berhasil. Sesi terenkripsi sementara aktif.');
@@ -367,13 +369,17 @@ export function SuperAdminConsolePage({
 
       setSyncWarning(res.syncWarning || null);
       applySnapshot(res.systemConfig, licenses);
-      setSuccessMsg(
-        mode === 'pro'
-          ? 'Mode diubah ke Versi Pro (Aktif Penuh) dan kunci aplikasi dibuka.'
-          : mode === 'trial'
-            ? 'Mode diubah ke Versi Trial (Uji Coba Terbatas) dan kunci aplikasi dibuka.'
-            : 'Dev Mode diaktifkan. Seluruh pengguna publik langsung diblokir dengan layar pemeliharaan.'
-      );
+      if (res.supabaseSynced === false) {
+        setSuccessMsg(null);
+      } else {
+        setSuccessMsg(
+          mode === 'pro'
+            ? 'Mode diubah ke Versi Pro (Aktif Penuh) dan tersinkron ke Supabase.'
+            : mode === 'trial'
+              ? 'Mode diubah ke Versi Trial (Uji Coba Terbatas) dan tersinkron ke Supabase.'
+              : 'Dev Mode diaktifkan dan tersinkron ke Supabase. Seluruh pengguna publik diblokir.'
+        );
+      }
     } finally {
       setBusyAction(null);
     }
@@ -399,11 +405,15 @@ export function SuperAdminConsolePage({
       }
       setSyncWarning(res.syncWarning || null);
       applySnapshot(res.systemConfig, licenses);
-      setSuccessMsg(
-        nextLocked === false
-          ? 'Kunci aplikasi dibuka. Pengguna publik kini dapat mengakses aplikasi kembali.'
-          : 'Pesan dan status kunci aplikasi berhasil diperbarui secara real-time.'
-      );
+      if (res.supabaseSynced === false) {
+        setSuccessMsg(null);
+      } else {
+        setSuccessMsg(
+          nextLocked === false
+            ? 'Kunci aplikasi dibuka dan tersinkron ke Supabase.'
+            : 'Pesan dan status kunci aplikasi berhasil diperbarui dan tersinkron ke Supabase.'
+        );
+      }
     } finally {
       setBusyAction(null);
     }
@@ -897,10 +907,24 @@ export function SuperAdminConsolePage({
         {syncWarning && (
           <div
             role="status"
-            className="flex items-start gap-2.5 rounded-2xl border border-[#E2C285] bg-[#F4E4C4]/65 px-4 py-3 text-xs sm:text-sm text-[#5C4114]"
+            className="rounded-2xl border border-[#E2C285] bg-[#F4E4C4]/65 px-4 py-3.5 text-xs sm:text-sm text-[#5C4114] space-y-2.5"
           >
-            <AlertCircle className="w-4 h-4 text-[#9E6A1C] shrink-0 mt-0.5" />
-            <span>{syncWarning}</span>
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-[#9E6A1C] shrink-0 mt-0.5" />
+              <div className="space-y-1 min-w-0">
+                <p className="font-bold">Sinkronisasi ke Database Supabase Belum Aktif</p>
+                <p className="text-xs leading-relaxed">{syncWarning}</p>
+                <p className="text-[11px] leading-relaxed opacity-90">
+                  Agar akun publik (Warga, Keamanan, Pengurus) di Vercel &amp; semua perangkat
+                  langsung terbuka, tambahkan <span className="font-mono font-bold">SUPABASE_SERVICE_ROLE_KEY</span>{' '}
+                  di Environment Variables Vercel lalu redeploy, atau jalankan SQL berikut di
+                  Supabase SQL Editor:
+                </p>
+                <pre className="mt-1 p-2.5 rounded-xl bg-[#FFFDF8]/90 border border-[#E2C285] text-[11px] font-mono text-[#1B271B] overflow-x-auto select-all whitespace-pre-wrap">
+                  {`UPDATE public.app_system_config SET app_mode = '${systemConfig.app_mode}', is_locked = ${systemConfig.is_locked ? 'true' : 'false'}, updated_at = now() WHERE id = 'global';`}
+                </pre>
+              </div>
+            </div>
           </div>
         )}
 

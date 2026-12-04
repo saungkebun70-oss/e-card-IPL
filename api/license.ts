@@ -458,22 +458,91 @@ function parseConfiguredEnvLicenseHashes(): string[] {
   return hashes;
 }
 
+type SupabaseKeyKind = 'service_role_jwt' | 'sb_secret' | 'anon_jwt' | 'sb_publishable' | 'unknown';
+
+function classifySupabaseKey(key: string): SupabaseKeyKind {
+  const trimmed = key.trim();
+  if (!trimmed) return 'unknown';
+  if (trimmed.startsWith('sb_secret_')) return 'sb_secret';
+  if (trimmed.startsWith('sb_publishable_')) return 'sb_publishable';
+  const parts = trimmed.split('.');
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+        role?: string;
+      };
+      if (payload.role === 'service_role' || payload.role === 'supabase_admin') {
+        return 'service_role_jwt';
+      }
+      if (payload.role === 'anon' || payload.role === 'authenticated') {
+        return 'anon_jwt';
+      }
+    } catch {
+      // Bukan JWT standar
+    }
+  }
+  return 'unknown';
+}
+
 function getSupabaseServerConfig(): {
   url: string;
   apiKey: string;
   isServiceRole: boolean;
+  keyKind: SupabaseKeyKind;
+  keySourceName: string | null;
+  keyDiagnostic?: string;
 } | null {
   const url = sanitizeEnvValue(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL).replace(
     /\/+$/,
     ''
   );
-  const serviceKey = sanitizeEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
   const anonKey = sanitizeEnvValue(process.env.VITE_SUPABASE_ANON_KEY);
-  if (!url || (!serviceKey && !anonKey)) return null;
+
+  const serviceCandidates: Array<{ name: string; value: string; kind: SupabaseKeyKind }> = [
+    { name: 'SUPABASE_SERVICE_ROLE_KEY', value: sanitizeEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY), kind: 'unknown' },
+    { name: 'SERVICE_ROLE_KEY', value: sanitizeEnvValue(process.env.SERVICE_ROLE_KEY), kind: 'unknown' },
+    { name: 'SUPABASE_SERVICE_KEY', value: sanitizeEnvValue(process.env.SUPABASE_SERVICE_KEY), kind: 'unknown' },
+    { name: 'SUPABASE_SECRET_KEY', value: sanitizeEnvValue(process.env.SUPABASE_SECRET_KEY), kind: 'unknown' },
+  ]
+    .filter((item) => Boolean(item.value))
+    .map((item) => ({ ...item, kind: classifySupabaseKey(item.value) }));
+
+  // Prioritaskan kunci yang benar-benar ber-role service_role / sb_secret_
+  const preferredService =
+    serviceCandidates.find((c) => c.kind === 'service_role_jwt' || c.kind === 'sb_secret') ||
+    serviceCandidates.find((c) => c.kind === 'unknown') ||
+    serviceCandidates[0] ||
+    null;
+
+  const hasValidServiceRole = Boolean(
+    preferredService &&
+      preferredService.kind !== 'anon_jwt' &&
+      preferredService.kind !== 'sb_publishable'
+  );
+
+  let keyDiagnostic: string | undefined;
+  if (!preferredService) {
+    keyDiagnostic =
+      'SUPABASE_SERVICE_ROLE_KEY belum diatur di server/Vercel. Tambahkan service_role / Secret key dari Supabase → Project Settings → API Keys lalu redeploy.';
+  } else if (preferredService.kind === 'anon_jwt') {
+    keyDiagnostic = `Variabel ${preferredService.name} berisi kunci ber-role "anon" (bukan "service_role"), sehingga ditolak oleh RLS Supabase. Ganti nilainya dengan service_role secret key di Vercel Environment Variables lalu redeploy.`;
+  } else if (preferredService.kind === 'sb_publishable') {
+    keyDiagnostic = `Variabel ${preferredService.name} berisi kunci Publishable (sb_publishable_...), bukan Secret Key (sb_secret_... / service_role). Ganti dengan Secret Key di Vercel Environment Variables lalu redeploy.`;
+  }
+
+  const chosenKey = preferredService?.value || anonKey;
+  if (!url || !chosenKey) return null;
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    return { url, apiKey: serviceKey || anonKey, isServiceRole: Boolean(serviceKey) };
+    return {
+      url,
+      apiKey: chosenKey,
+      isServiceRole: hasValidServiceRole,
+      keyKind: preferredService ? preferredService.kind : classifySupabaseKey(anonKey),
+      keySourceName: preferredService ? preferredService.name : 'VITE_SUPABASE_ANON_KEY',
+      keyDiagnostic,
+    };
   } catch {
     return null;
   }
@@ -988,7 +1057,8 @@ async function persistAppSystemConfig(
   } else if (!supabaseCfg.isServiceRole) {
     supabaseSynced = false;
     syncWarning =
-      'SUPABASE_SERVICE_ROLE_KEY belum diatur di server. Mode sudah berlaku di server ini, namun tabel public.app_system_config di Supabase belum diperbarui.';
+      supabaseCfg.keyDiagnostic ||
+      'SUPABASE_SERVICE_ROLE_KEY belum diatur dengan kunci service_role yang benar di server.';
   } else {
     const payload = {
       id: 'global',
@@ -1001,9 +1071,22 @@ async function persistAppSystemConfig(
     };
 
     const hasWrittenRow = (res: { ok: boolean; data: unknown }) =>
-      res.ok && Array.isArray(res.data) && res.data.length > 0;
+      res.ok &&
+      ((Array.isArray(res.data) && res.data.length > 0) ||
+        (res.data !== null &&
+          typeof res.data === 'object' &&
+          !Array.isArray(res.data) &&
+          'app_mode' in (res.data as Record<string, unknown>)));
 
-    let dbRes = await callSupabaseRest(supabaseCfg, 'app_system_config?on_conflict=id', {
+    const extractPostgrestError = (data: unknown): string => {
+      if (!data || typeof data !== 'object') return '';
+      const obj = data as { message?: unknown; code?: unknown; details?: unknown };
+      const code = typeof obj.code === 'string' ? obj.code : '';
+      const msg = typeof obj.message === 'string' ? obj.message : '';
+      return [code, msg].filter(Boolean).join(': ').slice(0, 140);
+    };
+
+    const postRes = await callSupabaseRest(supabaseCfg, 'app_system_config?on_conflict=id', {
       method: 'POST',
       headers: {
         Prefer: 'resolution=merge-duplicates,return=representation',
@@ -1011,8 +1094,11 @@ async function persistAppSystemConfig(
       body: JSON.stringify(payload),
     });
 
-    if (!hasWrittenRow(dbRes)) {
-      dbRes = await callSupabaseRest(supabaseCfg, 'app_system_config?id=eq.global', {
+    let written = hasWrittenRow(postRes);
+    let patchRes: { ok: boolean; status: number; data: unknown } | null = null;
+
+    if (!written) {
+      patchRes = await callSupabaseRest(supabaseCfg, 'app_system_config?id=eq.global', {
         method: 'PATCH',
         headers: {
           Prefer: 'return=representation',
@@ -1026,13 +1112,42 @@ async function persistAppSystemConfig(
           updated_at: nextConfig.updated_at,
         }),
       });
+      written = hasWrittenRow(patchRes);
     }
 
-    if (hasWrittenRow(dbRes)) {
+    // Verifikasi baca ulang jika HTTP ok tetapi body kosong (mis. 204 No Content)
+    if (!written && (postRes.ok || patchRes?.ok)) {
+      const verifyRes = await callSupabaseRest(
+        supabaseCfg,
+        'app_system_config?id=eq.global&select=app_mode,is_locked,updated_at&limit=1',
+        { method: 'GET' }
+      );
+      if (verifyRes.ok && Array.isArray(verifyRes.data) && verifyRes.data[0]) {
+        const row = verifyRes.data[0] as Partial<AppSystemConfig>;
+        const rowTs = parseTimestampMs(row.updated_at);
+        const expectedTs = parseTimestampMs(nextConfig.updated_at);
+        if (
+          row.app_mode === nextConfig.app_mode &&
+          row.is_locked === nextConfig.is_locked &&
+          Math.abs(rowTs - expectedTs) < 10_000
+        ) {
+          written = true;
+        }
+      }
+    }
+
+    if (written) {
       supabaseSynced = true;
     } else {
       supabaseSynced = false;
-      syncWarning = `Gagal memperbarui baris id='global' di tabel public.app_system_config (HTTP ${dbRes.status}). Pastikan SUPABASE_SERVICE_ROLE_KEY berisi service_role key yang benar.`;
+      const postErr = extractPostgrestError(postRes.data);
+      const patchErr = patchRes ? extractPostgrestError(patchRes.data) : '';
+      const detail = postErr || patchErr;
+      if (detail) {
+        syncWarning = `Gagal memperbarui tabel public.app_system_config di Supabase (POST HTTP ${postRes.status} — ${detail}). Periksa ${supabaseCfg.keySourceName || 'SUPABASE_SERVICE_ROLE_KEY'} di Vercel Environment Variables.`;
+      } else {
+        syncWarning = `Baris id='global' di tabel public.app_system_config tidak berubah (POST HTTP ${postRes.status}, PATCH HTTP ${patchRes?.status ?? '-'}). Kemungkinan RLS menolak update karena kunci ${supabaseCfg.keySourceName || 'SUPABASE_SERVICE_ROLE_KEY'} bukan service_role / Secret key yang valid.`;
+      }
     }
 
     const remoteMirror = computeRemoteControlFromConfig(nextConfig);
@@ -1207,6 +1322,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       expiresAt: sessionToken.expiresAt,
       developerKeyConfigured: true,
       supabaseServiceRoleConfigured: Boolean(supabaseCfgForAuth?.isServiceRole),
+      supabaseKeyDiagnostic: supabaseCfgForAuth?.keyDiagnostic,
       systemConfig,
       remoteAppEnabled: remoteControl.appEnabled,
       remoteDisabledMessage: remoteControl.disabledMessage,
@@ -1238,6 +1354,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       ok: true,
       developerKeyConfigured: true,
       supabaseServiceRoleConfigured: Boolean(supabaseCfgForStatus?.isServiceRole),
+      supabaseKeyDiagnostic: supabaseCfgForStatus?.keyDiagnostic,
       systemConfig,
       remoteAppEnabled: remoteControl.appEnabled,
       remoteDisabledMessage: remoteControl.disabledMessage,

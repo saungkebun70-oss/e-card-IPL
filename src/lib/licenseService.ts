@@ -65,6 +65,7 @@ export interface DeveloperLicenseRecord {
 export interface DeveloperControlSnapshot {
   developerKeyConfigured: boolean;
   supabaseServiceRoleConfigured?: boolean;
+  supabaseKeyDiagnostic?: string;
   systemConfig: AppSystemConfig;
   remoteAppEnabled: boolean;
   remoteDisabledMessage: string | null;
@@ -860,6 +861,7 @@ export async function authenticateDeveloperMasterKey(masterKey: string): Promise
       expiresAt?: string;
       developerKeyConfigured?: boolean;
       supabaseServiceRoleConfigured?: boolean;
+      supabaseKeyDiagnostic?: string;
       systemConfig?: AppSystemConfig;
       remoteAppEnabled?: boolean;
       remoteDisabledMessage?: string | null;
@@ -890,6 +892,7 @@ export async function authenticateDeveloperMasterKey(masterKey: string): Promise
       snapshot: {
         developerKeyConfigured: Boolean(payload.developerKeyConfigured),
         supabaseServiceRoleConfigured: payload.supabaseServiceRoleConfigured,
+        supabaseKeyDiagnostic: payload.supabaseKeyDiagnostic,
         systemConfig,
         remoteAppEnabled:
           typeof payload.remoteAppEnabled === 'boolean' ? payload.remoteAppEnabled : true,
@@ -965,6 +968,7 @@ export async function fetchDeveloperControlStatus(
       snapshot: {
         developerKeyConfigured: Boolean(payload.developerKeyConfigured),
         supabaseServiceRoleConfigured: payload.supabaseServiceRoleConfigured,
+        supabaseKeyDiagnostic: payload.supabaseKeyDiagnostic,
         systemConfig,
         remoteAppEnabled:
           typeof payload.remoteAppEnabled === 'boolean' ? payload.remoteAppEnabled : true,

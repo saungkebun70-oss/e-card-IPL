@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -36,6 +36,7 @@ import {
 } from '../lib/licenseService';
 import {
   clearSuperAdminSession,
+  hasStoredSuperAdminSession,
   isSuperAdminConsoleRoute,
   loadEncryptedSuperAdminSession,
   navigateOutOfSuperAdminConsole,
@@ -108,6 +109,17 @@ function formatTrialCountdown(expiresAt: string | null, nowMs: number): string |
   return `Sisa ${mins} menit`;
 }
 
+function isSameSystemConfig(a: AppSystemConfig, b: AppSystemConfig): boolean {
+  return (
+    a.app_mode === b.app_mode &&
+    a.is_locked === b.is_locked &&
+    (a.lock_message ?? null) === (b.lock_message ?? null) &&
+    (a.trial_expires_at ?? null) === (b.trial_expires_at ?? null) &&
+    (a.active_license_key ?? null) === (b.active_license_key ?? null) &&
+    (a.updated_at ?? null) === (b.updated_at ?? null)
+  );
+}
+
 export function LicenseKeyGuard({
   children,
   enforceBlocking = false,
@@ -118,6 +130,11 @@ export function LicenseKeyGuard({
     isSuperAdminConsoleRoute()
   );
   const [superAdminVerified, setSuperAdminVerified] = useState<boolean>(false);
+  const [superAdminChecking, setSuperAdminChecking] = useState<boolean>(() =>
+    hasStoredSuperAdminSession()
+  );
+  const inFlightCheckRef = useRef<Promise<void> | null>(null);
+  const hasCompletedInitialCheckRef = useRef<boolean>(false);
 
   const [status, setStatus] = useState<GuardStatus>(() => {
     const cached = readStoredLicense();
@@ -183,7 +200,8 @@ export function LicenseKeyGuard({
       const res = await fetchDeveloperControlStatus(stored.token, 7000);
       if (res.ok && res.snapshot) {
         setSuperAdminVerified(true);
-        setSystemConfig(res.snapshot.systemConfig);
+        const nextCfg = res.snapshot.systemConfig;
+        setSystemConfig((prev) => (isSameSystemConfig(prev, nextCfg) ? prev : nextCfg));
       } else if (res.unauthorized) {
         clearSuperAdminSession({ silent: true });
         setSuperAdminVerified(false);
@@ -194,6 +212,7 @@ export function LicenseKeyGuard({
       if (timeoutId !== null) {
         window.clearTimeout(timeoutId);
       }
+      setSuperAdminChecking(false);
     }
   }, []);
 
@@ -209,45 +228,68 @@ export function LicenseKeyGuard({
 
   const runVerificationCheck = useCallback(
     async (isManualRecheck = false) => {
-      setChecking(true);
-      if (isManualRecheck) {
-        setRechecking(true);
-        setErrorMessage(null);
-        setStatusNote(null);
+      if (!isManualRecheck && inFlightCheckRef.current) {
+        return inFlightCheckRef.current;
       }
 
-      try {
-        const result = await checkLicenseAccess();
-        setBootstrapAvailable(result.bootstrapAvailable);
-        setSystemConfig(result.systemConfig);
-
-        if (result.unlocked && result.license) {
-          setActiveLicense(result.license);
-          setLastReason(undefined);
-          setStatus('active');
-          setErrorMessage(null);
-          return;
+      const task = (async () => {
+        if (!hasCompletedInitialCheckRef.current) {
+          setChecking(true);
         }
-
-        setActiveLicense(null);
-        setLastReason(result.reason);
-        setStatus(enforceBlocking && !result.unlocked ? 'blocked' : 'active');
-
-        if (result.reason === 'revoked') {
-          setErrorMessage(
-            'Lisensi aplikasi telah dinonaktifkan oleh pembuat sistem.'
-          );
-        } else if (result.reason === 'expired') {
-          setErrorMessage('Masa aktif lisensi telah berakhir.');
-        } else if (isManualRecheck) {
-          setStatusNote('Status konfigurasi aplikasi telah disinkronkan dari server.');
-        }
-      } finally {
-        setChecking(false);
         if (isManualRecheck) {
-          setRechecking(false);
+          setRechecking(true);
+          setErrorMessage(null);
+          setStatusNote(null);
         }
-      }
+
+        try {
+          const result = await checkLicenseAccess();
+          setBootstrapAvailable((prev) =>
+            prev === result.bootstrapAvailable ? prev : result.bootstrapAvailable
+          );
+          setSystemConfig((prev) =>
+            isSameSystemConfig(prev, result.systemConfig) ? prev : result.systemConfig
+          );
+
+          if (result.unlocked && result.license) {
+            setActiveLicense((prev) =>
+              prev?.keyHash === result.license?.keyHash && prev?.status === result.license?.status
+                ? prev
+                : result.license
+            );
+            setLastReason((prev) => (prev === undefined ? prev : undefined));
+            setStatus((prev) => (prev === 'active' ? prev : 'active'));
+            setErrorMessage((prev) => (prev === null ? prev : null));
+            return;
+          }
+
+          setActiveLicense((prev) => (prev === null ? prev : null));
+          setLastReason((prev) => (prev === result.reason ? prev : result.reason));
+          const nextStatus: GuardStatus =
+            enforceBlocking && !result.unlocked ? 'blocked' : 'active';
+          setStatus((prev) => (prev === nextStatus ? prev : nextStatus));
+
+          if (result.reason === 'revoked') {
+            setErrorMessage(
+              'Lisensi aplikasi telah dinonaktifkan oleh pembuat sistem.'
+            );
+          } else if (result.reason === 'expired') {
+            setErrorMessage('Masa aktif lisensi telah berakhir.');
+          } else if (isManualRecheck) {
+            setStatusNote('Status konfigurasi aplikasi telah disinkronkan dari server.');
+          }
+        } finally {
+          hasCompletedInitialCheckRef.current = true;
+          setChecking(false);
+          if (isManualRecheck) {
+            setRechecking(false);
+          }
+          inFlightCheckRef.current = null;
+        }
+      })();
+
+      inFlightCheckRef.current = task;
+      return task;
     },
     [enforceBlocking]
   );
@@ -465,7 +507,7 @@ export function LicenseKeyGuard({
   }
 
   // 2. Dev Mode / Trial Expired / Lock Screen untuk Warga, Keamanan, & Pengurus
-  if (isLockedByMode && !superAdminVerified) {
+  if (isLockedByMode && !superAdminVerified && !superAdminChecking) {
     return (
       <LicenseContext.Provider value={contextValue}>
         <div
