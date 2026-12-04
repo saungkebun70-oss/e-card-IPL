@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import {
   AlertCircle,
   CheckCircle2,
+  Clock,
   Eye,
   EyeOff,
   KeyRound,
@@ -10,24 +11,38 @@ import {
   PowerOff,
   RefreshCw,
   ShieldCheck,
+  Wrench,
 } from 'lucide-react';
 import bgLoginAsset from '../assets/bg-login.jpg';
-import { BrandLogo, DEVELOPER_PANEL_EVENT } from './BrandLogo';
-import { DeveloperControlModal } from './DeveloperControlModal';
+import { BrandLogo } from './BrandLogo';
+import { SuperAdminConsolePage } from './SuperAdminConsolePage';
 import { useAppBrand } from '../lib/brandContext';
 import {
   checkLicenseAccess,
   deactivateLicense,
+  fetchDeveloperControlStatus,
+  isTrialConfigExpired,
   LICENSE_STORAGE_KEY,
   readStoredLicense,
-  readStoredRemoteControl,
+  readStoredSystemConfig,
   registerInitialLicenseKey,
   REMOTE_CONTROL_STORAGE_KEY,
   subscribeRemoteAppControlRealtime,
+  SYSTEM_CONFIG_STORAGE_KEY,
   verifyAndActivateLicense,
   type ActiveLicenseRecord,
+  type AppSystemConfig,
   type LicenseActivationResult,
 } from '../lib/licenseService';
+import {
+  clearSuperAdminSession,
+  isSuperAdminConsoleRoute,
+  loadEncryptedSuperAdminSession,
+  navigateOutOfSuperAdminConsole,
+  navigateToSuperAdminConsole,
+  SUPERADMIN_ROUTE_EVENT,
+  SUPERADMIN_SESSION_EVENT,
+} from '../lib/superAdminSession';
 
 export type AppLicenseEdition = 'trial' | 'pro';
 
@@ -37,6 +52,7 @@ interface LicenseContextValue {
   checking: boolean;
   activeLicense: ActiveLicenseRecord | null;
   bootstrapAvailable: boolean;
+  systemConfig: AppSystemConfig;
   remoteAppEnabled: boolean;
   remoteDisabledMessage: string | null;
   lastReason?: 'missing' | 'revoked' | 'expired' | 'invalid';
@@ -56,6 +72,7 @@ const LicenseContext = createContext<LicenseContextValue>({
   checking: false,
   activeLicense: null,
   bootstrapAvailable: false,
+  systemConfig: readStoredSystemConfig(),
   remoteAppEnabled: true,
   remoteDisabledMessage: null,
   activateKey: async () => ({ ok: false, error: 'Layanan lisensi belum siap.' }),
@@ -71,21 +88,36 @@ export function useAppLicense(): LicenseContextValue {
 
 interface LicenseKeyGuardProps {
   children: React.ReactNode;
-  /**
-   * Jika false (default), aplikasi berjalan dalam Versi Trial ketika belum ada lisensi
-   * dan beralih otomatis ke Versi Pro setelah key aktivasi dimasukkan di Pengaturan.
-   * Jika true, overlay penuh layar akan memblokir akses hingga lisensi aktif terverifikasi.
-   */
   enforceBlocking?: boolean;
 }
 
 type GuardStatus = 'checking' | 'blocked' | 'active';
+
+function formatTrialCountdown(expiresAt: string | null, nowMs: number): string | null {
+  if (!expiresAt) return null;
+  const target = Date.parse(expiresAt);
+  if (!Number.isFinite(target)) return null;
+  const diffMs = target - nowMs;
+  if (diffMs <= 0) return 'Masa uji coba berakhir';
+  const totalMinutes = Math.ceil(diffMs / 60000);
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const mins = totalMinutes % 60;
+  if (days > 0) return `Sisa ${days} hari ${hours} jam`;
+  if (hours > 0) return `Sisa ${hours} jam ${mins} menit`;
+  return `Sisa ${mins} menit`;
+}
 
 export function LicenseKeyGuard({
   children,
   enforceBlocking = false,
 }: LicenseKeyGuardProps) {
   const { brand } = useAppBrand();
+
+  const [isSuperAdminRoute, setIsSuperAdminRoute] = useState<boolean>(() =>
+    isSuperAdminConsoleRoute()
+  );
+  const [superAdminVerified, setSuperAdminVerified] = useState<boolean>(false);
 
   const [status, setStatus] = useState<GuardStatus>(() => {
     const cached = readStoredLicense();
@@ -96,25 +128,63 @@ export function LicenseKeyGuard({
   const [activeLicense, setActiveLicense] = useState<ActiveLicenseRecord | null>(() =>
     readStoredLicense()
   );
-  const [lastReason, setLastReason] = useState<'missing' | 'revoked' | 'expired' | 'invalid' | undefined>(
-    undefined
+  const [systemConfig, setSystemConfig] = useState<AppSystemConfig>(() =>
+    readStoredSystemConfig()
   );
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+  const [lastReason, setLastReason] = useState<
+    'missing' | 'revoked' | 'expired' | 'invalid' | undefined
+  >(undefined);
   const [licenseInput, setLicenseInput] = useState('');
   const [holderInput, setHolderInput] = useState('Perumahan Saung Kebun');
   const [showKey, setShowKey] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const [bootstrapAvailable, setBootstrapAvailable] = useState(false);
-  const [remoteAppEnabled, setRemoteAppEnabled] = useState<boolean>(
-    () => readStoredRemoteControl().appEnabled
-  );
-  const [remoteDisabledMessage, setRemoteDisabledMessage] = useState<string | null>(
-    () => readStoredRemoteControl().disabledMessage
-  );
-  const [developerModalOpen, setDeveloperModalOpen] = useState(false);
   const [bootstrapMode, setBootstrapMode] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+
+  // Sinkronkan rute terisolasi /superadmin-console atau ?mode=superadmin
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncRoute = () => {
+      setIsSuperAdminRoute(isSuperAdminConsoleRoute());
+    };
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener(SUPERADMIN_ROUTE_EVENT, syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener(SUPERADMIN_ROUTE_EVENT, syncRoute);
+    };
+  }, []);
+
+  // Verifikasi sesi terenkripsi Super Admin di server agar bypass Dev Mode aman & otentik
+  const verifySuperAdminBypass = useCallback(async () => {
+    const stored = await loadEncryptedSuperAdminSession();
+    if (!stored) {
+      setSuperAdminVerified(false);
+      return;
+    }
+    const res = await fetchDeveloperControlStatus(stored.token);
+    if (res.ok && res.snapshot) {
+      setSuperAdminVerified(true);
+      setSystemConfig(res.snapshot.systemConfig);
+    } else {
+      clearSuperAdminSession();
+      setSuperAdminVerified(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void verifySuperAdminBypass();
+    if (typeof window === 'undefined') return;
+    const onSessionChange = () => {
+      void verifySuperAdminBypass();
+    };
+    window.addEventListener(SUPERADMIN_SESSION_EVENT, onSessionChange);
+    return () => window.removeEventListener(SUPERADMIN_SESSION_EVENT, onSessionChange);
+  }, [verifySuperAdminBypass]);
 
   const runVerificationCheck = useCallback(
     async (isManualRecheck = false) => {
@@ -128,8 +198,7 @@ export function LicenseKeyGuard({
       try {
         const result = await checkLicenseAccess();
         setBootstrapAvailable(result.bootstrapAvailable);
-        setRemoteAppEnabled(result.remoteAppEnabled);
-        setRemoteDisabledMessage(result.remoteDisabledMessage);
+        setSystemConfig(result.systemConfig);
 
         if (result.unlocked && result.license) {
           setActiveLicense(result.license);
@@ -141,18 +210,16 @@ export function LicenseKeyGuard({
 
         setActiveLicense(null);
         setLastReason(result.reason);
-        setStatus(enforceBlocking ? 'blocked' : 'active');
+        setStatus(enforceBlocking && !result.unlocked ? 'blocked' : 'active');
 
         if (result.reason === 'revoked') {
           setErrorMessage(
-            'Lisensi aplikasi telah dinonaktifkan oleh pengelola. Masukkan license key aktif baru.'
+            'Lisensi aplikasi telah dinonaktifkan oleh pembuat sistem.'
           );
         } else if (result.reason === 'expired') {
-          setErrorMessage(
-            'Masa aktif lisensi telah berakhir. Masukkan license key perpanjangan.'
-          );
+          setErrorMessage('Masa aktif lisensi telah berakhir.');
         } else if (isManualRecheck) {
-          setStatusNote('Belum ditemukan lisensi aktif di penyimpanan lokal maupun database.');
+          setStatusNote('Status konfigurasi aplikasi telah disinkronkan dari server.');
         }
       } finally {
         setChecking(false);
@@ -168,20 +235,11 @@ export function LicenseKeyGuard({
     void runVerificationCheck(false);
   }, [runVerificationCheck]);
 
-  // Buka Panel Kendali Pembuat saat logo Saung Kebun diketuk 5 kali
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handleOpenDeveloperPanel = () => {
-      setDeveloperModalOpen(true);
-    };
-    window.addEventListener(DEVELOPER_PANEL_EVENT, handleOpenDeveloperPanel);
-    return () => window.removeEventListener(DEVELOPER_PANEL_EVENT, handleOpenDeveloperPanel);
-  }, []);
-
-  // Sinkronkan status remote & lisensi secara real-time, saat fokus kembali, dan polling berkala
+  // Sinkronkan status sistem secara real-time, saat fokus kembali, dan polling berkala
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const syncRemoteStatus = () => {
+      setNowTickMs(Date.now());
       if (document.visibilityState !== 'hidden') {
         void runVerificationCheck(false);
       }
@@ -200,14 +258,24 @@ export function LicenseKeyGuard({
     };
   }, [runVerificationCheck]);
 
-  // Sinkronkan apabila status lisensi atau kendali jarak jauh di localStorage diubah dari tab lain
+  // Perbarui ticker kedaluwarsa Trial tiap 30 detik agar penguncian otomatis tepat waktu
+  useEffect(() => {
+    if (typeof window === 'undefined' || systemConfig.app_mode !== 'trial') return;
+    const ticker = window.setInterval(() => {
+      setNowTickMs(Date.now());
+    }, 30000);
+    return () => window.clearInterval(ticker);
+  }, [systemConfig.app_mode]);
+
+  // Sinkronkan perubahan storage antar tab browser
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleStorageChange = (event: StorageEvent) => {
       if (
         event.key === null ||
         event.key === LICENSE_STORAGE_KEY ||
-        event.key === REMOTE_CONTROL_STORAGE_KEY
+        event.key === REMOTE_CONTROL_STORAGE_KEY ||
+        event.key === SYSTEM_CONFIG_STORAGE_KEY
       ) {
         void runVerificationCheck(false);
       }
@@ -216,16 +284,30 @@ export function LicenseKeyGuard({
     return () => window.removeEventListener('storage', handleStorageChange);
   }, [runVerificationCheck]);
 
-  // Kunci scroll halaman latar belakang saat overlay blokir atau nonaktif jarak jauh aktif
+  const trialExpired = useMemo(() => {
+    void nowTickMs;
+    return isTrialConfigExpired(systemConfig);
+  }, [systemConfig, nowTickMs]);
+
+  const isLockedByMode =
+    systemConfig.app_mode === 'dev' || systemConfig.is_locked || trialExpired;
+  const remoteAppEnabled = !isLockedByMode;
+  const remoteDisabledMessage = trialExpired
+    ? 'Masa uji coba (Versi Trial) telah berakhir. Hubungi pembuat aplikasi untuk mengaktifkan Versi Pro.'
+    : systemConfig.lock_message;
+
+  // Kunci scroll latar belakang saat layar blokir aktif untuk pengguna publik
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    if (remoteAppEnabled && (!enforceBlocking || status === 'active')) return;
+    if (typeof document === 'undefined' || isSuperAdminRoute) return;
+    const blockedForPublic =
+      (isLockedByMode && !superAdminVerified) || (enforceBlocking && status !== 'active');
+    if (!blockedForPublic) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = prevOverflow;
     };
-  }, [enforceBlocking, remoteAppEnabled, status]);
+  }, [enforceBlocking, isLockedByMode, isSuperAdminRoute, status, superAdminVerified]);
 
   const activateKey = useCallback(async (rawKey: string): Promise<LicenseActivationResult> => {
     const res = await verifyAndActivateLicense(rawKey);
@@ -257,13 +339,10 @@ export function LicenseKeyGuard({
   const resetToTrial = useCallback(
     async (callerRole: 'admin' | 'warga' | 'petugas' = 'admin') => {
       const res = await deactivateLicense(callerRole);
-      setActiveLicense(null);
-      setLastReason('missing');
-      setStatus(enforceBlocking ? 'blocked' : 'active');
       void runVerificationCheck(false);
       return res;
     },
-    [enforceBlocking, runVerificationCheck]
+    [runVerificationCheck]
   );
 
   const refreshLicense = useCallback(async () => {
@@ -271,17 +350,18 @@ export function LicenseKeyGuard({
   }, [runVerificationCheck]);
 
   const openDeveloperPanel = useCallback(() => {
-    setDeveloperModalOpen(true);
+    navigateToSuperAdminConsole();
   }, []);
 
   const contextValue = useMemo<LicenseContextValue>(() => {
-    const isPro = Boolean(activeLicense && activeLicense.status === 'active');
+    const isPro = systemConfig.app_mode === 'pro';
     return {
       edition: isPro ? 'pro' : 'trial',
       isPro,
       checking,
       activeLicense,
       bootstrapAvailable,
+      systemConfig,
       remoteAppEnabled,
       remoteDisabledMessage,
       lastReason,
@@ -292,8 +372,9 @@ export function LicenseKeyGuard({
       openDeveloperPanel,
     };
   }, [
-    activeLicense,
+    systemConfig,
     checking,
+    activeLicense,
     bootstrapAvailable,
     remoteAppEnabled,
     remoteDisabledMessage,
@@ -336,15 +417,20 @@ export function LicenseKeyGuard({
     }
   };
 
-  const developerModalElement = (
-    <DeveloperControlModal
-      open={developerModalOpen}
-      onClose={() => setDeveloperModalOpen(false)}
-      onStateChanged={() => runVerificationCheck(false)}
-    />
-  );
+  // 1. Rute Terisolasi Super Admin (/superadmin-console atau ?mode=superadmin)
+  if (isSuperAdminRoute) {
+    return (
+      <LicenseContext.Provider value={contextValue}>
+        <SuperAdminConsolePage
+          onSystemConfigUpdated={() => void runVerificationCheck(false)}
+          onNavigateToApp={() => navigateOutOfSuperAdminConsole('/')}
+        />
+      </LicenseContext.Provider>
+    );
+  }
 
-  if (!remoteAppEnabled) {
+  // 2. Dev Mode / Trial Expired / Lock Screen untuk Warga, Keamanan, & Pengurus
+  if (isLockedByMode && !superAdminVerified) {
     return (
       <LicenseContext.Provider value={contextValue}>
         <div
@@ -371,7 +457,7 @@ export function LicenseKeyGuard({
               </div>
 
               <div className="w-12 h-12 mx-auto rounded-2xl bg-[#C87058]/14 border border-[#E2A898] text-[#A44831] flex items-center justify-center">
-                <PowerOff className="w-6 h-6" />
+                {trialExpired ? <Clock className="w-6 h-6" /> : <PowerOff className="w-6 h-6" />}
               </div>
 
               <div className="space-y-2">
@@ -383,7 +469,11 @@ export function LicenseKeyGuard({
                   id="remote-disabled-title"
                   className="font-serif-brand text-xl sm:text-2xl font-bold text-[#1B271B] tracking-tight"
                 >
-                  Aplikasi Sedang Dinonaktifkan
+                  {trialExpired
+                    ? 'Masa Uji Coba (Trial) Berakhir'
+                    : systemConfig.app_mode === 'dev'
+                      ? 'Aplikasi Dalam Pemeliharaan'
+                      : 'Aplikasi Sedang Dinonaktifkan'}
                 </h1>
                 <p className="text-sm text-[#4A554A] leading-relaxed">
                   {remoteDisabledMessage ||
@@ -403,16 +493,64 @@ export function LicenseKeyGuard({
             </section>
           </main>
         </div>
-        {developerModalElement}
       </LicenseContext.Provider>
     );
   }
 
-  if (!enforceBlocking || (status === 'active' && activeLicense)) {
+  // 3. Tampilan Normal Portal (dengan Banner Mode Uji Super Admin atau Banner Versi Trial)
+  if (!enforceBlocking || status === 'active' || superAdminVerified) {
+    const trialCountdown = formatTrialCountdown(systemConfig.trial_expires_at, nowTickMs);
     return (
       <LicenseContext.Provider value={contextValue}>
+        {isLockedByMode && superAdminVerified && (
+          <div className="sticky top-0 z-[75] no-print bg-[#A44831] text-[#FFFDF8] border-b border-white/20 px-3.5 py-2 shadow-sm">
+            <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="inline-flex items-center gap-2 font-semibold">
+                <Wrench className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {systemConfig.app_mode === 'dev'
+                    ? 'Dev Mode Aktif (Pengguna Publik Diblokir) — Anda masuk sebagai Super Admin'
+                    : 'Aplikasi Terkunci untuk Publik — Mode Uji Super Admin'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigateToSuperAdminConsole()}
+                className="min-h-[30px] px-3 rounded-lg bg-[#FFFDF8] text-[#7A311E] hover:bg-[#F6F3EA] font-bold text-[11px] transition cursor-pointer"
+              >
+                Kembali ke /superadmin-console
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!isLockedByMode && systemConfig.app_mode === 'trial' && (
+          <div
+            role="status"
+            aria-label="Indikator Versi Trial"
+            className="sticky top-0 z-[65] no-print bg-[#F4E4C4] text-[#4A3410] border-b border-[#E2C285] px-3.5 py-1.5"
+          >
+            <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs">
+              <div className="inline-flex items-center gap-2 font-semibold">
+                <Clock className="w-3.5 h-3.5 text-[#7A5418] shrink-0" />
+                <span>
+                  Versi Trial{trialCountdown ? ` · ${trialCountdown}` : ' · Uji Coba Terbatas'}
+                </span>
+              </div>
+              {superAdminVerified && (
+                <button
+                  type="button"
+                  onClick={() => navigateToSuperAdminConsole()}
+                  className="text-[11px] font-bold underline underline-offset-2 text-[#4A3410] hover:text-[#243825] cursor-pointer"
+                >
+                  Konsol Super Admin
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {children}
-        {developerModalElement}
       </LicenseContext.Provider>
     );
   }
@@ -432,14 +570,10 @@ export function LicenseKeyGuard({
             </div>
             <div className="flex items-center justify-center gap-2.5 text-sm font-semibold text-[#243825]">
               <Loader2 className="w-4 h-4 animate-spin text-[#2B3F29]" />
-              <span>Memeriksa lisensi aktif...</span>
+              <span>Memeriksa status aplikasi...</span>
             </div>
-            <p className="text-xs text-[#6E786D] leading-relaxed">
-              Memvalidasi lisensi pada penyimpanan lokal dan database aplikasi.
-            </p>
           </div>
         </div>
-        {developerModalElement}
       </LicenseContext.Provider>
     );
   }
@@ -463,11 +597,11 @@ export function LicenseKeyGuard({
           <div className="absolute inset-0 bg-gradient-to-b from-[#162619]/85 via-[#162619]/65 to-[#162619]/92" />
         </div>
 
-        <main className="relative z-10 flex-1 flex items-center justify-center px-4 sm:px-6 py-8 pt-[calc(max(env(safe-area-inset-top,0px),16px)+1.5rem)] pb-[calc(max(env(safe-area-inset-bottom,0px),16px)+1.5rem)]">
+        <main className="relative z-10 flex-1 flex items-center justify-center px-4 sm:px-6 py-8">
           <section className="w-full max-w-md rounded-3xl bg-[#FFFDF8] border border-[#E6E2D6] shadow-2xl p-6 sm:p-8 space-y-6">
             <div className="text-center space-y-3">
               <div className="flex justify-center">
-                <BrandLogo size="md" variant="light" />
+                <BrandLogo size="md" variant="light" enableDeveloperTap />
               </div>
 
               <div className="space-y-1.5">
@@ -483,13 +617,11 @@ export function LicenseKeyGuard({
                 </h1>
                 <p className="text-sm text-[#4A554A] leading-relaxed">
                   {bootstrapMode
-                    ? 'Belum ada license key yang terdaftar di server. Buat dan daftarkan license key pertama untuk mengunci serta mengaktifkan aplikasi ini.'
-                    : 'Akses ke konten aplikasi terkunci hingga license key aktif terverifikasi di perangkat atau database.'}
+                    ? 'Belum ada license key terdaftar di server.'
+                    : 'Masukkan license key aktif yang diberikan oleh pembuat aplikasi.'}
                 </p>
               </div>
             </div>
-
-            <hr className="border-[#EAE5D9]" />
 
             <form onSubmit={handleSubmit} className="space-y-4" noValidate>
               <div className="space-y-1.5">
@@ -497,7 +629,7 @@ export function LicenseKeyGuard({
                   htmlFor="license-key-input"
                   className="block text-xs font-semibold text-[#243825]"
                 >
-                  License Key / Developer Master Key
+                  License Key
                 </label>
                 <div className="relative flex items-center">
                   <KeyRound
@@ -517,14 +649,14 @@ export function LicenseKeyGuard({
                       setLicenseInput(e.target.value.toUpperCase());
                       if (errorMessage) setErrorMessage(null);
                     }}
-                    placeholder="Masukkan License Key atau Master Key"
-                    className="w-full min-h-[48px] pl-10 pr-12 rounded-2xl border border-[#D9D4C5] bg-[#FFFDF8] text-sm font-mono tracking-wider text-[#1B271B] placeholder:text-[#6E786D]/70 placeholder:tracking-normal focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B3F29] focus:border-[#2B3F29] transition"
+                    placeholder="SK-XXXX-XXXX-XXXX"
+                    className="w-full min-h-[48px] pl-10 pr-12 rounded-2xl border border-[#D9D4C5] bg-[#FFFDF8] text-sm font-mono tracking-wider text-[#1B271B] placeholder:text-[#6E786D]/70 placeholder:tracking-normal focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B3F29]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowKey((prev) => !prev)}
                     aria-label={showKey ? 'Sembunyikan license key' : 'Tampilkan license key'}
-                    className="absolute right-1 min-h-[44px] min-w-[44px] rounded-xl text-[#4A554A] hover:text-[#1B271B] hover:bg-[#F1ECE0] flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2B3F29]"
+                    className="absolute right-1 min-h-[44px] min-w-[44px] rounded-xl text-[#4A554A] hover:text-[#1B271B] hover:bg-[#F1ECE0] flex items-center justify-center transition-colors cursor-pointer"
                   >
                     {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -537,7 +669,7 @@ export function LicenseKeyGuard({
                     htmlFor="license-holder-input"
                     className="block text-xs font-semibold text-[#243825]"
                   >
-                    Nama Pemegang Lisensi / Lingkungan
+                    Nama Pemegang Lisensi
                   </label>
                   <input
                     id="license-holder-input"
@@ -546,7 +678,7 @@ export function LicenseKeyGuard({
                     value={holderInput}
                     onChange={(e) => setHolderInput(e.target.value)}
                     placeholder="Perumahan Saung Kebun"
-                    className="w-full min-h-[46px] px-3.5 rounded-2xl border border-[#D9D4C5] bg-[#FFFDF8] text-sm text-[#1B271B] placeholder:text-[#6E786D]/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B3F29] focus:border-[#2B3F29] transition"
+                    className="w-full min-h-[46px] px-3.5 rounded-2xl border border-[#D9D4C5] bg-[#FFFDF8] text-sm text-[#1B271B]"
                   />
                 </div>
               )}
@@ -554,12 +686,9 @@ export function LicenseKeyGuard({
               {errorMessage && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2.5 rounded-2xl border border-[#E2A898] bg-[#C87058]/12 px-3.5 py-3 text-xs text-[#7A311E] leading-relaxed"
+                  className="flex items-start gap-2.5 rounded-2xl border border-[#E2A898] bg-[#C87058]/12 px-3.5 py-3 text-xs text-[#7A311E]"
                 >
-                  <AlertCircle
-                    className="w-4 h-4 text-[#A44831] shrink-0 mt-0.5"
-                    aria-hidden="true"
-                  />
+                  <AlertCircle className="w-4 h-4 text-[#A44831] shrink-0 mt-0.5" />
                   <span>{errorMessage}</span>
                 </div>
               )}
@@ -567,12 +696,9 @@ export function LicenseKeyGuard({
               {statusNote && !errorMessage && (
                 <div
                   role="status"
-                  className="flex items-start gap-2.5 rounded-2xl border border-[#C6D2BF] bg-[#E5EEE3]/65 px-3.5 py-3 text-xs text-[#243825] leading-relaxed"
+                  className="flex items-start gap-2.5 rounded-2xl border border-[#C6D2BF] bg-[#E5EEE3]/65 px-3.5 py-3 text-xs text-[#243825]"
                 >
-                  <CheckCircle2
-                    className="w-4 h-4 text-[#2B3F29] shrink-0 mt-0.5"
-                    aria-hidden="true"
-                  />
+                  <CheckCircle2 className="w-4 h-4 text-[#2B3F29] shrink-0 mt-0.5" />
                   <span>{statusNote}</span>
                 </div>
               )}
@@ -581,21 +707,17 @@ export function LicenseKeyGuard({
                 <button
                   type="submit"
                   disabled={submitting || rechecking}
-                  className="w-full min-h-[48px] px-6 rounded-2xl bg-[#2B3F29] hover:bg-[#243825] active:scale-[0.99] disabled:opacity-60 text-[#FFFDF8] text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#2B3F29]"
+                  className="w-full min-h-[48px] px-6 rounded-2xl bg-[#2B3F29] hover:bg-[#243825] disabled:opacity-60 text-[#FFFDF8] text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm transition cursor-pointer"
                 >
                   {submitting ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>
-                        {bootstrapMode ? 'Mendaftarkan Lisensi...' : 'Memverifikasi Lisensi...'}
-                      </span>
+                      <span>Memverifikasi Lisensi...</span>
                     </>
                   ) : (
                     <>
                       <ShieldCheck className="w-4 h-4" />
-                      <span>
-                        {bootstrapMode ? 'Simpan & Aktifkan Lisensi Awal' : 'Aktifkan Lisensi'}
-                      </span>
+                      <span>Aktifkan Lisensi</span>
                     </>
                   )}
                 </button>
@@ -604,12 +726,10 @@ export function LicenseKeyGuard({
                   type="button"
                   disabled={submitting || rechecking}
                   onClick={() => void runVerificationCheck(true)}
-                  className="w-full min-h-[44px] px-4 rounded-2xl border border-[#C6D2BF] bg-[#F6F3EA] hover:bg-[#E5EEE3] active:scale-[0.99] disabled:opacity-60 text-[#243825] text-xs font-semibold inline-flex items-center justify-center gap-2 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2B3F29]"
+                  className="w-full min-h-[44px] px-4 rounded-2xl border border-[#C6D2BF] bg-[#F6F3EA] hover:bg-[#E5EEE3] disabled:opacity-60 text-[#243825] text-xs font-semibold inline-flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${rechecking ? 'animate-spin' : ''}`} />
-                  <span>
-                    {rechecking ? 'Memeriksa Database...' : 'Periksa Ulang Status Database'}
-                  </span>
+                  <span>Periksa Ulang Status Database</span>
                 </button>
               </div>
             </form>
@@ -624,7 +744,7 @@ export function LicenseKeyGuard({
                     setErrorMessage(null);
                     setStatusNote(null);
                   }}
-                  className="min-h-[40px] px-3 text-xs font-semibold text-[#2B3F29] hover:text-[#1B271B] underline underline-offset-4 cursor-pointer transition-colors"
+                  className="min-h-[40px] px-3 text-xs font-semibold text-[#2B3F29] hover:text-[#1B271B] underline underline-offset-4 cursor-pointer"
                 >
                   {bootstrapMode
                     ? 'Kembali ke Verifikasi License Key'
@@ -634,13 +754,12 @@ export function LicenseKeyGuard({
             )}
 
             <div className="pt-2 border-t border-[#EAE5D9] flex items-center justify-center gap-2 text-[11px] text-[#6E786D]">
-              <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <Lock className="w-3.5 h-3.5 shrink-0" />
               <span>Akses Portal Warga · Pengurus · Keamanan terlindungi lisensi</span>
             </div>
           </section>
         </main>
       </div>
-      {developerModalElement}
     </LicenseContext.Provider>
   );
 }

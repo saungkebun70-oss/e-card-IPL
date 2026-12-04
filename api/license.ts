@@ -30,6 +30,17 @@ export interface StoredServerLicense {
   updatedAt: string;
 }
 
+export type AppMode = 'pro' | 'trial' | 'dev';
+
+export interface AppSystemConfig {
+  app_mode: AppMode;
+  is_locked: boolean;
+  lock_message: string | null;
+  trial_expires_at: string | null;
+  active_license_key: string | null;
+  updated_at: string | null;
+}
+
 export interface RemoteAppControlState {
   appEnabled: boolean;
   disabledMessage: string | null;
@@ -39,11 +50,23 @@ export interface RemoteAppControlState {
 interface ServerLicenseStorePayload {
   licenses: StoredServerLicense[];
   remoteControl?: RemoteAppControlState;
+  systemConfig?: AppSystemConfig;
 }
+
+const DEFAULT_LOCK_MESSAGE =
+  'Aplikasi sedang dalam pemeliharaan atau dinonaktifkan sementara oleh pengelola sistem.';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const LICENSE_STORE_FILE = path.resolve(DATA_DIR, 'license-store.json');
 let memoryLicenses: StoredServerLicense[] = [];
+let memorySystemConfig: AppSystemConfig = {
+  app_mode: 'trial',
+  is_locked: false,
+  lock_message: DEFAULT_LOCK_MESSAGE,
+  trial_expires_at: null,
+  active_license_key: null,
+  updated_at: null,
+};
 let memoryRemoteControl: RemoteAppControlState = {
   appEnabled: true,
   disabledMessage: null,
@@ -51,7 +74,7 @@ let memoryRemoteControl: RemoteAppControlState = {
 };
 
 const EPHEMERAL_DEV_SIGNING_SECRET = crypto.randomBytes(32);
-const DEV_TOKEN_TTL_MS = 30 * 60 * 1000;
+const DEV_TOKEN_TTL_MS = 60 * 60 * 1000;
 const DEV_AUTH_MAX_ATTEMPTS = 8;
 const DEV_AUTH_WINDOW_MS = 5 * 60 * 1000;
 const devAuthFailures = new Map<string, number[]>();
@@ -62,6 +85,98 @@ function resolveSafeStorePath(): string {
     throw new Error('Lokasi penyimpanan lisensi tidak valid.');
   }
   return LICENSE_STORE_FILE;
+}
+
+function normalizeIsoTimestampOrNull(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const parsed = Date.parse(raw.trim());
+  if (!Number.isFinite(parsed)) return null;
+  return new Date(parsed).toISOString();
+}
+
+function sanitizeSystemConfig(raw: unknown, fallback: AppSystemConfig = memorySystemConfig): AppSystemConfig {
+  if (!raw || typeof raw !== 'object') {
+    return fallback;
+  }
+  const obj = raw as Partial<AppSystemConfig> & {
+    appMode?: string;
+    isLocked?: boolean;
+    lockMessage?: string | null;
+    trialExpiresAt?: string | null;
+    activeLicenseKey?: string | null;
+    updatedAt?: string | null;
+  };
+  const modeCandidate = (obj.app_mode ?? obj.appMode ?? fallback.app_mode)
+    .toString()
+    .trim()
+    .toLowerCase();
+  const app_mode: AppMode =
+    modeCandidate === 'pro' || modeCandidate === 'dev' || modeCandidate === 'trial'
+      ? modeCandidate
+      : fallback.app_mode;
+
+  const is_locked =
+    typeof obj.is_locked === 'boolean'
+      ? obj.is_locked
+      : typeof obj.isLocked === 'boolean'
+        ? obj.isLocked
+        : app_mode === 'dev';
+
+  const rawMessage = obj.lock_message !== undefined ? obj.lock_message : obj.lockMessage;
+  const lock_message =
+    typeof rawMessage === 'string' && rawMessage.trim()
+      ? rawMessage.trim().slice(0, 280)
+      : rawMessage === null
+        ? null
+        : fallback.lock_message;
+
+  const rawExpires =
+    obj.trial_expires_at !== undefined ? obj.trial_expires_at : obj.trialExpiresAt;
+  const trial_expires_at =
+    rawExpires === null ? null : normalizeIsoTimestampOrNull(rawExpires) ?? fallback.trial_expires_at;
+
+  const rawActiveKey =
+    obj.active_license_key !== undefined ? obj.active_license_key : obj.activeLicenseKey;
+  const active_license_key =
+    rawActiveKey === null
+      ? null
+      : typeof rawActiveKey === 'string' && rawActiveKey.trim()
+        ? rawActiveKey.trim().slice(0, 64)
+        : fallback.active_license_key;
+
+  const rawUpdated = obj.updated_at !== undefined ? obj.updated_at : obj.updatedAt;
+  const updated_at =
+    typeof rawUpdated === 'string' && rawUpdated.trim()
+      ? rawUpdated.trim()
+      : fallback.updated_at;
+
+  return {
+    app_mode,
+    is_locked,
+    lock_message,
+    trial_expires_at,
+    active_license_key,
+    updated_at,
+  };
+}
+
+function isTrialConfigExpired(cfg: AppSystemConfig): boolean {
+  if (cfg.app_mode !== 'trial' || !cfg.trial_expires_at) return false;
+  const ts = Date.parse(cfg.trial_expires_at);
+  return Number.isFinite(ts) && ts <= Date.now();
+}
+
+function computeRemoteControlFromConfig(cfg: AppSystemConfig): RemoteAppControlState {
+  const trialExpired = isTrialConfigExpired(cfg);
+  const blocked = cfg.app_mode === 'dev' || cfg.is_locked || trialExpired;
+  const disabledMessage = trialExpired
+    ? 'Masa uji coba (Versi Trial) telah berakhir. Hubungi pembuat aplikasi untuk mengaktifkan Versi Pro.'
+    : cfg.lock_message || DEFAULT_LOCK_MESSAGE;
+  return {
+    appEnabled: !blocked,
+    disabledMessage: blocked ? disabledMessage : cfg.lock_message,
+    updatedAt: cfg.updated_at,
+  };
 }
 
 function sanitizeRemoteControlState(raw: unknown): RemoteAppControlState {
@@ -82,14 +197,25 @@ function sanitizeRemoteControlState(raw: unknown): RemoteAppControlState {
 function readServerStoreSnapshot(): {
   licenses: StoredServerLicense[];
   remoteControl: RemoteAppControlState;
+  systemConfig: AppSystemConfig;
 } {
   try {
     const storePath = resolveSafeStorePath();
     if (!fs.existsSync(storePath)) {
-      return { licenses: memoryLicenses, remoteControl: memoryRemoteControl };
+      return {
+        licenses: memoryLicenses,
+        remoteControl: memoryRemoteControl,
+        systemConfig: memorySystemConfig,
+      };
     }
     const raw = fs.readFileSync(storePath, 'utf-8').trim();
-    if (!raw) return { licenses: memoryLicenses, remoteControl: memoryRemoteControl };
+    if (!raw) {
+      return {
+        licenses: memoryLicenses,
+        remoteControl: memoryRemoteControl,
+        systemConfig: memorySystemConfig,
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<ServerLicenseStorePayload>;
     if (Array.isArray(parsed.licenses)) {
       memoryLicenses = parsed.licenses.filter(
@@ -100,35 +226,53 @@ function readServerStoreSnapshot(): {
           typeof item.status === 'string'
       );
     }
-    if (parsed.remoteControl && typeof parsed.remoteControl === 'object') {
+    if (parsed.systemConfig && typeof parsed.systemConfig === 'object') {
+      memorySystemConfig = sanitizeSystemConfig(parsed.systemConfig, memorySystemConfig);
+      memoryRemoteControl = computeRemoteControlFromConfig(memorySystemConfig);
+    } else if (parsed.remoteControl && typeof parsed.remoteControl === 'object') {
       memoryRemoteControl = sanitizeRemoteControlState(parsed.remoteControl);
+      memorySystemConfig = sanitizeSystemConfig(
+        {
+          app_mode: memoryRemoteControl.appEnabled ? memorySystemConfig.app_mode : 'dev',
+          is_locked: !memoryRemoteControl.appEnabled,
+          lock_message: memoryRemoteControl.disabledMessage,
+          updated_at: memoryRemoteControl.updatedAt,
+        },
+        memorySystemConfig
+      );
     }
   } catch {
     // Fallback ke memori bila filesystem read-only (mis. serverless Vercel)
   }
-  return { licenses: memoryLicenses, remoteControl: memoryRemoteControl };
+  return {
+    licenses: memoryLicenses,
+    remoteControl: memoryRemoteControl,
+    systemConfig: memorySystemConfig,
+  };
 }
 
 function readServerLicenseStore(): StoredServerLicense[] {
   return readServerStoreSnapshot().licenses;
 }
 
-function readServerRemoteControlStore(): RemoteAppControlState {
-  return readServerStoreSnapshot().remoteControl;
+function readServerSystemConfigStore(): AppSystemConfig {
+  return readServerStoreSnapshot().systemConfig;
 }
 
 function writeServerStoreSnapshot(
   licenses: StoredServerLicense[],
-  remoteControl: RemoteAppControlState
+  systemConfig: AppSystemConfig
 ): void {
+  const remoteControl = computeRemoteControlFromConfig(systemConfig);
   memoryLicenses = licenses;
+  memorySystemConfig = systemConfig;
   memoryRemoteControl = remoteControl;
   try {
     const storePath = resolveSafeStorePath();
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(
       storePath,
-      JSON.stringify({ licenses, remoteControl }, null, 2),
+      JSON.stringify({ licenses, remoteControl, systemConfig }, null, 2),
       'utf-8'
     );
   } catch {
@@ -137,13 +281,13 @@ function writeServerStoreSnapshot(
 }
 
 function writeServerLicenseStore(licenses: StoredServerLicense[]): void {
-  const currentControl = readServerRemoteControlStore();
-  writeServerStoreSnapshot(licenses, currentControl);
+  const currentConfig = readServerSystemConfigStore();
+  writeServerStoreSnapshot(licenses, currentConfig);
 }
 
-function writeServerRemoteControlStore(remoteControl: RemoteAppControlState): void {
+function writeServerSystemConfigStore(systemConfig: AppSystemConfig): void {
   const currentLicenses = readServerLicenseStore();
-  writeServerStoreSnapshot(currentLicenses, remoteControl);
+  writeServerStoreSnapshot(currentLicenses, systemConfig);
 }
 
 function sanitizeEnvValue(raw: unknown): string {
@@ -700,63 +844,127 @@ async function deleteLicenseFromDatabaseAndStore(targetHash: string): Promise<vo
   }
 }
 
-async function inspectRemoteAppControl(): Promise<RemoteAppControlState> {
-  const localControl = readServerRemoteControlStore();
+async function inspectAppSystemConfig(): Promise<AppSystemConfig> {
+  const localConfig = readServerSystemConfigStore();
   const supabaseCfg = getSupabaseServerConfig();
   if (supabaseCfg) {
-    const rpcRes = await callSupabaseRest(supabaseCfg, 'rpc/get_remote_app_status', {
+    const rpcRes = await callSupabaseRest(supabaseCfg, 'rpc/get_app_system_config', {
       method: 'POST',
       body: JSON.stringify({}),
     });
     if (rpcRes.ok && rpcRes.data && typeof rpcRes.data === 'object') {
-      const remote = sanitizeRemoteControlState(rpcRes.data);
-      writeServerRemoteControlStore(remote);
-      return remote;
+      const sanitized = sanitizeSystemConfig(rpcRes.data, localConfig);
+      writeServerSystemConfigStore(sanitized);
+      return sanitized;
     }
+
     if (supabaseCfg.isServiceRole) {
       const tableRes = await callSupabaseRest(
         supabaseCfg,
-        'app_remote_control?id=eq.global&select=app_enabled,disabled_message,updated_at&limit=1',
+        'app_system_config?id=eq.global&select=app_mode,is_locked,lock_message,trial_expires_at,active_license_key,updated_at&limit=1',
         { method: 'GET' }
       );
       if (tableRes.ok && Array.isArray(tableRes.data) && tableRes.data[0]) {
-        const row = tableRes.data[0] as {
-          app_enabled?: boolean;
-          disabled_message?: string | null;
-          updated_at?: string | null;
-        };
-        const remote = sanitizeRemoteControlState({
-          appEnabled: row.app_enabled,
-          disabledMessage: row.disabled_message,
-          updatedAt: row.updated_at,
-        });
-        writeServerRemoteControlStore(remote);
-        return remote;
+        const sanitized = sanitizeSystemConfig(tableRes.data[0], localConfig);
+        writeServerSystemConfigStore(sanitized);
+        return sanitized;
       }
     }
+
+    // Fallback backward-compatible ke tabel app_remote_control jika migration_v25 belum dijalankan
+    const legacyRpc = await callSupabaseRest(supabaseCfg, 'rpc/get_remote_app_status', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    if (legacyRpc.ok && legacyRpc.data && typeof legacyRpc.data === 'object') {
+      const legacy = sanitizeRemoteControlState(legacyRpc.data);
+      const merged = sanitizeSystemConfig(
+        {
+          app_mode: legacy.appEnabled ? localConfig.app_mode : 'dev',
+          is_locked: !legacy.appEnabled,
+          lock_message: legacy.disabledMessage ?? localConfig.lock_message,
+          updated_at: legacy.updatedAt ?? localConfig.updated_at,
+        },
+        localConfig
+      );
+      writeServerSystemConfigStore(merged);
+      return merged;
+    }
   }
-  return localControl;
+  return localConfig;
 }
 
-async function persistRemoteAppControl(
-  appEnabled: boolean,
-  disabledMessage: string | null
-): Promise<RemoteAppControlState> {
-  const previous = readServerRemoteControlStore();
-  const cleanMsg =
-    typeof disabledMessage === 'string' && disabledMessage.trim()
-      ? disabledMessage.trim().slice(0, 280)
-      : previous.disabledMessage;
+async function persistAppSystemConfig(
+  patch: Partial<AppSystemConfig>
+): Promise<AppSystemConfig> {
+  const previous = await inspectAppSystemConfig();
+  const requestedMode =
+    patch.app_mode === 'pro' || patch.app_mode === 'trial' || patch.app_mode === 'dev'
+      ? patch.app_mode
+      : previous.app_mode;
 
-  const nextState: RemoteAppControlState = {
-    appEnabled,
-    disabledMessage: cleanMsg || null,
-    updatedAt: new Date().toISOString(),
+  const nextLocked =
+    requestedMode === 'dev'
+      ? true
+      : typeof patch.is_locked === 'boolean'
+        ? patch.is_locked
+        : patch.app_mode && patch.app_mode !== previous.app_mode
+          ? false
+          : previous.is_locked;
+
+  const nextLockMessage =
+    patch.lock_message !== undefined
+      ? typeof patch.lock_message === 'string' && patch.lock_message.trim()
+        ? patch.lock_message.trim().slice(0, 280)
+        : null
+      : previous.lock_message;
+
+  const nextTrialExpires =
+    patch.trial_expires_at !== undefined
+      ? patch.trial_expires_at === null
+        ? null
+        : normalizeIsoTimestampOrNull(patch.trial_expires_at)
+      : previous.trial_expires_at;
+
+  const nextActiveKey =
+    patch.active_license_key !== undefined
+      ? patch.active_license_key === null
+        ? null
+        : typeof patch.active_license_key === 'string' && patch.active_license_key.trim()
+          ? patch.active_license_key.trim().slice(0, 64)
+          : null
+      : previous.active_license_key;
+
+  const nextConfig: AppSystemConfig = {
+    app_mode: requestedMode,
+    is_locked: nextLocked,
+    lock_message: nextLockMessage,
+    trial_expires_at: nextTrialExpires,
+    active_license_key: nextActiveKey,
+    updated_at: new Date().toISOString(),
   };
-  writeServerRemoteControlStore(nextState);
+
+  writeServerSystemConfigStore(nextConfig);
 
   const supabaseCfg = getSupabaseServerConfig();
   if (supabaseCfg && supabaseCfg.isServiceRole) {
+    await callSupabaseRest(supabaseCfg, 'app_system_config?on_conflict=id', {
+      method: 'POST',
+      headers: {
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify({
+        id: 'global',
+        app_mode: nextConfig.app_mode,
+        is_locked: nextConfig.is_locked,
+        lock_message: nextConfig.lock_message,
+        trial_expires_at: nextConfig.trial_expires_at,
+        active_license_key: nextConfig.active_license_key,
+        updated_at: nextConfig.updated_at,
+      }),
+    });
+
+    const remoteMirror = computeRemoteControlFromConfig(nextConfig);
     await callSupabaseRest(supabaseCfg, 'app_remote_control?on_conflict=id', {
       method: 'POST',
       headers: {
@@ -764,14 +972,14 @@ async function persistRemoteAppControl(
       },
       body: JSON.stringify({
         id: 'global',
-        app_enabled: nextState.appEnabled,
-        disabled_message: nextState.disabledMessage,
-        updated_at: nextState.updatedAt,
+        app_enabled: remoteMirror.appEnabled,
+        disabled_message: remoteMirror.disabledMessage,
+        updated_at: nextConfig.updated_at,
       }),
     });
   }
 
-  return nextState;
+  return nextConfig;
 }
 
 export default async function handler(req: VercelReq, res: VercelRes): Promise<void> {
@@ -783,10 +991,11 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     const keyHashParam = getQueryParam(req, 'keyHash');
     const masterHash = parseConfiguredMasterKeyHash();
     const configuredHashes = parseConfiguredEnvLicenseHashes();
-    const [dbStatus, remoteControl] = await Promise.all([
+    const [dbStatus, systemConfig] = await Promise.all([
       inspectDatabaseLicenseStatus(keyHashParam),
-      inspectRemoteAppControl(),
+      inspectAppSystemConfig(),
     ]);
+    const remoteControl = computeRemoteControlFromConfig(systemConfig);
     const bootstrapAvailable =
       !masterHash && configuredHashes.length === 0 && dbStatus.totalDatabaseLicenses === 0;
 
@@ -797,7 +1006,6 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       keyHashParam && configuredHashes.some((envHash) => timingSafeHexEqual(envHash, keyHashParam))
     );
 
-    // Jika keyHash cocok dengan DEVELOPER_MASTER_KEY atau APP_LICENSE_KEYS namun belum tersimpan di DB, anggap aktif
     if (
       !dbStatus.hasActiveDatabaseLicense &&
       keyHashParam &&
@@ -812,6 +1020,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
         matchedStatus: 'active',
         bootstrapAvailable: false,
         developerKeyConfigured: Boolean(masterHash),
+        systemConfig,
         remoteAppEnabled: remoteControl.appEnabled,
         remoteDisabledMessage: remoteControl.disabledMessage,
         remoteControlUpdatedAt: remoteControl.updatedAt,
@@ -833,6 +1042,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       matchedStatus: dbStatus.matchedStatus,
       bootstrapAvailable,
       developerKeyConfigured: Boolean(masterHash),
+      systemConfig,
       remoteAppEnabled: remoteControl.appEnabled,
       remoteDisabledMessage: remoteControl.disabledMessage,
       remoteControlUpdatedAt: remoteControl.updatedAt,
@@ -854,7 +1064,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
 
   const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : 'verify';
 
-  // Panel Kendali Pembuat — Autentikasi via DEVELOPER_MASTER_KEY
+  // Konsol Super Admin (/superadmin-console) — Autentikasi via DEVELOPER_MASTER_KEY
   if (action === 'dev_auth') {
     const masterHash = parseConfiguredMasterKeyHash();
     if (!masterHash) {
@@ -899,21 +1109,23 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
 
     clearDevAuthFailures(clientKey);
     const sessionToken = issueDeveloperSessionToken();
-    const [dbStatus, remoteControl, licenses] = await Promise.all([
+    const [dbStatus, systemConfig, licenses] = await Promise.all([
       inspectDatabaseLicenseStatus(),
-      inspectRemoteAppControl(),
+      inspectAppSystemConfig(),
       inspectAllLicensesForDeveloper(),
     ]);
+    const remoteControl = computeRemoteControlFromConfig(systemConfig);
 
     res.status(200).json({
       ok: true,
       token: sessionToken.token,
       expiresAt: sessionToken.expiresAt,
       developerKeyConfigured: true,
+      systemConfig,
       remoteAppEnabled: remoteControl.appEnabled,
       remoteDisabledMessage: remoteControl.disabledMessage,
       remoteControlUpdatedAt: remoteControl.updatedAt,
-      edition: dbStatus.hasActiveDatabaseLicense ? 'pro' : 'trial',
+      edition: systemConfig.app_mode === 'pro' ? 'pro' : 'trial',
       activeLicense: dbStatus.activeLicense,
       totalLicenses: Math.max(dbStatus.totalDatabaseLicenses, licenses.length),
       licenses,
@@ -925,25 +1137,97 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     if (!verifyDeveloperBearerToken(req)) {
       res.status(401).json({
         ok: false,
-        error: 'Sesi panel kendali pembuat tidak valid atau telah berakhir.',
+        error: 'Sesi Super Admin tidak valid atau telah berakhir.',
       });
       return;
     }
-    const [dbStatus, remoteControl, licenses] = await Promise.all([
+    const [dbStatus, systemConfig, licenses] = await Promise.all([
       inspectDatabaseLicenseStatus(),
-      inspectRemoteAppControl(),
+      inspectAppSystemConfig(),
       inspectAllLicensesForDeveloper(),
     ]);
+    const remoteControl = computeRemoteControlFromConfig(systemConfig);
     res.status(200).json({
       ok: true,
       developerKeyConfigured: true,
+      systemConfig,
       remoteAppEnabled: remoteControl.appEnabled,
       remoteDisabledMessage: remoteControl.disabledMessage,
       remoteControlUpdatedAt: remoteControl.updatedAt,
-      edition: dbStatus.hasActiveDatabaseLicense ? 'pro' : 'trial',
+      edition: systemConfig.app_mode === 'pro' ? 'pro' : 'trial',
       activeLicense: dbStatus.activeLicense,
       totalLicenses: Math.max(dbStatus.totalDatabaseLicenses, licenses.length),
       licenses,
+    });
+    return;
+  }
+
+  if (action === 'dev_set_system_config') {
+    if (!verifyDeveloperBearerToken(req)) {
+      res.status(401).json({
+        ok: false,
+        error: 'Sesi Super Admin tidak valid atau telah berakhir.',
+      });
+      return;
+    }
+
+    const patch: Partial<AppSystemConfig> = {};
+
+    if (typeof body.app_mode === 'string') {
+      const m = body.app_mode.trim().toLowerCase();
+      if (m !== 'pro' && m !== 'trial' && m !== 'dev') {
+        res.status(400).json({
+          ok: false,
+          error: 'Mode aplikasi harus "pro", "trial", atau "dev".',
+        });
+        return;
+      }
+      patch.app_mode = m;
+    }
+
+    if (typeof body.is_locked === 'boolean') {
+      patch.is_locked = body.is_locked;
+    }
+
+    if (body.lock_message !== undefined) {
+      patch.lock_message =
+        typeof body.lock_message === 'string' && body.lock_message.trim()
+          ? body.lock_message.trim().slice(0, 280)
+          : null;
+    }
+
+    if (body.trial_expires_at !== undefined) {
+      if (body.trial_expires_at === null || body.trial_expires_at === '') {
+        patch.trial_expires_at = null;
+      } else {
+        const parsed = normalizeIsoTimestampOrNull(body.trial_expires_at);
+        if (!parsed) {
+          res.status(400).json({
+            ok: false,
+            error: 'Format tanggal batas Trial (trial_expires_at) tidak valid.',
+          });
+          return;
+        }
+        patch.trial_expires_at = parsed;
+      }
+    }
+
+    if (body.active_license_key !== undefined) {
+      patch.active_license_key =
+        typeof body.active_license_key === 'string' && body.active_license_key.trim()
+          ? body.active_license_key.trim().slice(0, 64)
+          : null;
+    }
+
+    const systemConfig = await persistAppSystemConfig(patch);
+    const remoteControl = computeRemoteControlFromConfig(systemConfig);
+
+    res.status(200).json({
+      ok: true,
+      systemConfig,
+      remoteAppEnabled: remoteControl.appEnabled,
+      remoteDisabledMessage: remoteControl.disabledMessage,
+      remoteControlUpdatedAt: remoteControl.updatedAt,
     });
     return;
   }
@@ -952,13 +1236,15 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     if (!verifyDeveloperBearerToken(req)) {
       res.status(401).json({
         ok: false,
-        error: 'Sesi panel kendali pembuat tidak valid atau telah berakhir.',
+        error: 'Sesi Super Admin tidak valid atau telah berakhir.',
       });
       return;
     }
-    const currentControl = await inspectRemoteAppControl();
+    const currentConfig = await inspectAppSystemConfig();
     const nextEnabled =
-      typeof body.enabled === 'boolean' ? body.enabled : currentControl.appEnabled;
+      typeof body.enabled === 'boolean'
+        ? body.enabled
+        : currentConfig.app_mode !== 'dev' && !currentConfig.is_locked;
 
     const rawMsg =
       typeof body.lock_message === 'string'
@@ -967,15 +1253,26 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
           ? body.lockMessage
           : typeof body.disabledMessage === 'string'
             ? body.disabledMessage
-            : currentControl.disabledMessage || '';
+            : currentConfig.lock_message || '';
     const message = rawMsg.trim() ? rawMsg.trim().slice(0, 280) : null;
 
-    const updated = await persistRemoteAppControl(nextEnabled, message);
+    const systemConfig = await persistAppSystemConfig({
+      app_mode: nextEnabled
+        ? currentConfig.app_mode === 'dev'
+          ? 'pro'
+          : currentConfig.app_mode
+        : 'dev',
+      is_locked: !nextEnabled,
+      lock_message: message,
+    });
+    const remoteControl = computeRemoteControlFromConfig(systemConfig);
+
     res.status(200).json({
       ok: true,
-      remoteAppEnabled: updated.appEnabled,
-      remoteDisabledMessage: updated.disabledMessage,
-      remoteControlUpdatedAt: updated.updatedAt,
+      systemConfig,
+      remoteAppEnabled: remoteControl.appEnabled,
+      remoteDisabledMessage: remoteControl.disabledMessage,
+      remoteControlUpdatedAt: remoteControl.updatedAt,
     });
     return;
   }
@@ -984,7 +1281,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     if (!verifyDeveloperBearerToken(req)) {
       res.status(401).json({
         ok: false,
-        error: 'Sesi panel kendali pembuat tidak valid atau telah berakhir.',
+        error: 'Sesi Super Admin tidak valid atau telah berakhir.',
       });
       return;
     }
@@ -1013,7 +1310,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       licenseKeyMasked: maskLicenseKey(generatedKey),
       holderName: customHolder,
       status: 'active',
-      deviceLabel: 'Dibuat dari Panel Pembuat',
+      deviceLabel: 'Dibuat dari Konsol Super Admin',
       activatedAt: nowIso,
       expiresAt: null,
       createdAt: nowIso,
@@ -1021,22 +1318,31 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     };
 
     await persistLicenseToDatabaseAndStore(record);
+    let systemConfig = await inspectAppSystemConfig();
+    if (body.activateImmediately === true) {
+      systemConfig = await persistAppSystemConfig({
+        app_mode: 'pro',
+        is_locked: false,
+        active_license_key: record.licenseKeyMasked,
+      });
+    }
     const licenses = await inspectAllLicensesForDeveloper();
 
     res.status(201).json({
       ok: true,
       generatedKey,
       license: toPublicLicense(record),
+      systemConfig,
       licenses,
     });
     return;
   }
 
-  if (action === 'dev_delete_key') {
+  if (action === 'dev_activate_key') {
     if (!verifyDeveloperBearerToken(req)) {
       res.status(401).json({
         ok: false,
-        error: 'Sesi panel kendali pembuat tidak valid atau telah berakhir.',
+        error: 'Sesi Super Admin tidak valid atau telah berakhir.',
       });
       return;
     }
@@ -1051,7 +1357,117 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       return;
     }
 
+    const allLicenses = await inspectAllLicensesForDeveloper();
+    const target = allLicenses.find((item) => timingSafeHexEqual(item.licenseKeyHash, targetHash));
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'License key tidak ditemukan.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedRecord: StoredServerLicense = {
+      ...target,
+      status: 'active',
+      activatedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await persistLicenseToDatabaseAndStore(updatedRecord);
+
+    const systemConfig = await persistAppSystemConfig({
+      app_mode: 'pro',
+      is_locked: false,
+      active_license_key: updatedRecord.licenseKeyMasked,
+    });
+    const licenses = await inspectAllLicensesForDeveloper();
+
+    res.status(200).json({
+      ok: true,
+      systemConfig,
+      activeLicense: toPublicLicense(updatedRecord),
+      licenses,
+    });
+    return;
+  }
+
+  if (action === 'dev_revoke_key') {
+    if (!verifyDeveloperBearerToken(req)) {
+      res.status(401).json({
+        ok: false,
+        error: 'Sesi Super Admin tidak valid atau telah berakhir.',
+      });
+      return;
+    }
+
+    const targetHash =
+      typeof body.keyHash === 'string' ? body.keyHash.trim().toLowerCase() : '';
+    if (!/^[0-9a-f]{64}$/.test(targetHash)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Parameter keyHash lisensi tidak valid.',
+      });
+      return;
+    }
+
+    const allLicenses = await inspectAllLicensesForDeveloper();
+    const target = allLicenses.find((item) => timingSafeHexEqual(item.licenseKeyHash, targetHash));
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'License key tidak ditemukan.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedRecord: StoredServerLicense = {
+      ...target,
+      status: 'revoked',
+      updatedAt: nowIso,
+    };
+    await persistLicenseToDatabaseAndStore(updatedRecord);
+
+    const currentConfig = await inspectAppSystemConfig();
+    const systemConfig =
+      currentConfig.active_license_key === target.licenseKeyMasked
+        ? await persistAppSystemConfig({ active_license_key: null })
+        : currentConfig;
+
+    const licenses = await inspectAllLicensesForDeveloper();
+
+    res.status(200).json({
+      ok: true,
+      systemConfig,
+      licenses,
+    });
+    return;
+  }
+
+  if (action === 'dev_delete_key') {
+    if (!verifyDeveloperBearerToken(req)) {
+      res.status(401).json({
+        ok: false,
+        error: 'Sesi Super Admin tidak valid atau telah berakhir.',
+      });
+      return;
+    }
+
+    const targetHash =
+      typeof body.keyHash === 'string' ? body.keyHash.trim().toLowerCase() : '';
+    if (!/^[0-9a-f]{64}$/.test(targetHash)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Parameter keyHash lisensi tidak valid.',
+      });
+      return;
+    }
+
+    const beforeLicenses = await inspectAllLicensesForDeveloper();
+    const deleted = beforeLicenses.find((item) => timingSafeHexEqual(item.licenseKeyHash, targetHash));
+
     await deleteLicenseFromDatabaseAndStore(targetHash);
+    const currentConfig = await inspectAppSystemConfig();
+    const systemConfig =
+      deleted && currentConfig.active_license_key === deleted.licenseKeyMasked
+        ? await persistAppSystemConfig({ active_license_key: null })
+        : currentConfig;
+
     const [dbStatus, licenses] = await Promise.all([
       inspectDatabaseLicenseStatus(),
       inspectAllLicensesForDeveloper(),
@@ -1059,7 +1475,8 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
 
     res.status(200).json({
       ok: true,
-      edition: dbStatus.hasActiveDatabaseLicense ? 'pro' : 'trial',
+      systemConfig,
+      edition: systemConfig.app_mode === 'pro' ? 'pro' : 'trial',
       activeLicense: dbStatus.activeLicense,
       licenses,
     });
@@ -1070,7 +1487,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     if (!verifyDeveloperBearerToken(req)) {
       res.status(401).json({
         ok: false,
-        error: 'Sesi panel kendali pembuat tidak valid atau telah berakhir.',
+        error: 'Sesi Super Admin tidak valid atau telah berakhir.',
       });
       return;
     }
@@ -1081,71 +1498,25 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       return;
     }
 
-    if (targetEdition === 'pro') {
-      const masterHash = parseConfiguredMasterKeyHash();
-      if (!masterHash) {
-        res.status(503).json({
-          ok: false,
-          error: 'DEVELOPER_MASTER_KEY belum dikonfigurasi di server.',
-        });
-        return;
-      }
-      const customHolder =
-        typeof body.holderName === 'string' && body.holderName.trim()
-          ? body.holderName.trim().slice(0, 100)
-          : 'Developer Master License';
-      const nowIso = new Date().toISOString();
-      const record: StoredServerLicense = {
-        licenseKeyHash: masterHash,
-        licenseKeyMasked: 'MASTER-••••-DEV',
-        holderName: customHolder,
-        status: 'active',
-        deviceLabel: 'Panel Kendali Pembuat',
-        activatedAt: nowIso,
-        expiresAt: null,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-      await persistLicenseToDatabaseAndStore(record);
-      const licenses = await inspectAllLicensesForDeveloper();
-      res.status(200).json({
-        ok: true,
-        edition: 'pro',
-        activeLicense: toPublicLicense(record),
-        licenses,
-      });
-      return;
-    }
-
-    // Kembalikan ke Versi Trial dengan mencabut lisensi aktif saat ini
-    writeServerLicenseStore([]);
-    const supabaseCfg = getSupabaseServerConfig();
-    if (supabaseCfg && supabaseCfg.isServiceRole) {
-      await callSupabaseRest(supabaseCfg, 'app_licenses?status=eq.active', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          status: 'revoked',
-          updated_at: new Date().toISOString(),
-        }),
-      });
-    }
+    const systemConfig = await persistAppSystemConfig({
+      app_mode: targetEdition,
+      is_locked: false,
+    });
     const licenses = await inspectAllLicensesForDeveloper();
     res.status(200).json({
       ok: true,
-      edition: 'trial',
-      activeLicense: null,
+      edition: targetEdition,
+      systemConfig,
       licenses,
     });
     return;
   }
 
   if (action === 'deactivate') {
-    const rawRole = req.headers['x-user-role'] ?? req.headers['X-User-Role'];
-    const callerRole = (Array.isArray(rawRole) ? rawRole[0] : rawRole || '').trim().toLowerCase();
-    if (callerRole !== 'admin') {
+    if (!verifyDeveloperBearerToken(req)) {
       res.status(403).json({
         ok: false,
-        error: 'Penonaktifan lisensi hanya diizinkan untuk akun Pengurus / Admin.',
+        error: 'Penonaktifan lisensi hanya diizinkan dari konsol Super Admin.',
       });
       return;
     }
@@ -1173,7 +1544,13 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       );
     }
 
-    res.status(200).json({ ok: true });
+    const systemConfig = await persistAppSystemConfig({
+      app_mode: 'trial',
+      is_locked: false,
+      active_license_key: null,
+    });
+
+    res.status(200).json({ ok: true, systemConfig });
     return;
   }
 

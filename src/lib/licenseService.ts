@@ -2,6 +2,18 @@ import { getSupabaseProbeClient, isSupabaseConfigured } from './supabase';
 
 export const LICENSE_STORAGE_KEY = 'saungkebun_active_license_v1';
 export const REMOTE_CONTROL_STORAGE_KEY = 'saungkebun_remote_app_control_v1';
+export const SYSTEM_CONFIG_STORAGE_KEY = 'saungkebun_app_system_config_v1';
+
+export type AppMode = 'pro' | 'trial' | 'dev';
+
+export interface AppSystemConfig {
+  app_mode: AppMode;
+  is_locked: boolean;
+  lock_message: string | null;
+  trial_expires_at: string | null;
+  active_license_key: string | null;
+  updated_at: string | null;
+}
 
 export interface ActiveLicenseRecord {
   status: 'active';
@@ -26,6 +38,7 @@ export interface LicenseCheckResult {
   reason?: 'missing' | 'revoked' | 'expired' | 'invalid';
   bootstrapAvailable: boolean;
   developerKeyConfigured: boolean;
+  systemConfig: AppSystemConfig;
   remoteAppEnabled: boolean;
   remoteDisabledMessage: string | null;
   remoteControlUpdatedAt: string | null;
@@ -51,6 +64,7 @@ export interface DeveloperLicenseRecord {
 
 export interface DeveloperControlSnapshot {
   developerKeyConfigured: boolean;
+  systemConfig: AppSystemConfig;
   remoteAppEnabled: boolean;
   remoteDisabledMessage: string | null;
   remoteControlUpdatedAt: string | null;
@@ -180,6 +194,93 @@ export function clearStoredLicense(): void {
   safeRemoveStorage(LICENSE_STORAGE_KEY);
 }
 
+export const DEFAULT_SYSTEM_CONFIG: AppSystemConfig = {
+  app_mode: 'trial',
+  is_locked: false,
+  lock_message:
+    'Aplikasi sedang dalam pemeliharaan atau dinonaktifkan sementara oleh pengelola sistem.',
+  trial_expires_at: null,
+  active_license_key: null,
+  updated_at: null,
+};
+
+export function sanitizeSystemConfigClient(
+  raw: unknown,
+  fallback: AppSystemConfig = DEFAULT_SYSTEM_CONFIG
+): AppSystemConfig {
+  if (!raw || typeof raw !== 'object') return fallback;
+  const obj = raw as Partial<AppSystemConfig>;
+  const mode =
+    obj.app_mode === 'pro' || obj.app_mode === 'trial' || obj.app_mode === 'dev'
+      ? obj.app_mode
+      : fallback.app_mode;
+  return {
+    app_mode: mode,
+    is_locked: typeof obj.is_locked === 'boolean' ? obj.is_locked : mode === 'dev',
+    lock_message:
+      typeof obj.lock_message === 'string' && obj.lock_message.trim()
+        ? obj.lock_message.trim()
+        : obj.lock_message === null
+          ? null
+          : fallback.lock_message,
+    trial_expires_at:
+      obj.trial_expires_at === null
+        ? null
+        : typeof obj.trial_expires_at === 'string' && obj.trial_expires_at.trim()
+          ? obj.trial_expires_at.trim()
+          : fallback.trial_expires_at,
+    active_license_key:
+      obj.active_license_key === null
+        ? null
+        : typeof obj.active_license_key === 'string' && obj.active_license_key.trim()
+          ? obj.active_license_key.trim()
+          : fallback.active_license_key,
+    updated_at:
+      typeof obj.updated_at === 'string' && obj.updated_at.trim()
+        ? obj.updated_at.trim()
+        : fallback.updated_at,
+  };
+}
+
+export function isTrialConfigExpired(config: AppSystemConfig): boolean {
+  if (config.app_mode !== 'trial' || !config.trial_expires_at) return false;
+  return isTimestampExpired(config.trial_expires_at);
+}
+
+export function readStoredSystemConfig(): AppSystemConfig {
+  try {
+    const raw = safeReadStorage(SYSTEM_CONFIG_STORAGE_KEY);
+    if (!raw) {
+      const legacyRemote = readStoredRemoteControl();
+      if (!legacyRemote.appEnabled) {
+        return {
+          ...DEFAULT_SYSTEM_CONFIG,
+          app_mode: 'dev',
+          is_locked: true,
+          lock_message: legacyRemote.disabledMessage || DEFAULT_SYSTEM_CONFIG.lock_message,
+          updated_at: legacyRemote.updatedAt,
+        };
+      }
+      return DEFAULT_SYSTEM_CONFIG;
+    }
+    return sanitizeSystemConfigClient(JSON.parse(raw), DEFAULT_SYSTEM_CONFIG);
+  } catch {
+    return DEFAULT_SYSTEM_CONFIG;
+  }
+}
+
+export function saveStoredSystemConfig(config: AppSystemConfig): void {
+  const sanitized = sanitizeSystemConfigClient(config, DEFAULT_SYSTEM_CONFIG);
+  safeWriteStorage(SYSTEM_CONFIG_STORAGE_KEY, JSON.stringify(sanitized));
+  const blocked =
+    sanitized.app_mode === 'dev' || sanitized.is_locked || isTrialConfigExpired(sanitized);
+  saveStoredRemoteControl({
+    appEnabled: !blocked,
+    disabledMessage: sanitized.lock_message,
+    updatedAt: sanitized.updated_at,
+  });
+}
+
 export function readStoredRemoteControl(): RemoteAppStatus {
   try {
     const raw = safeReadStorage(REMOTE_CONTROL_STORAGE_KEY);
@@ -210,6 +311,7 @@ interface RemoteLicenseStatusResponse {
   matchedStatus: 'active' | 'revoked' | 'expired' | 'not_found' | 'none';
   bootstrapAvailable: boolean;
   developerKeyConfigured: boolean;
+  systemConfig: AppSystemConfig;
   remoteAppEnabled: boolean;
   remoteDisabledMessage: string | null;
   remoteControlUpdatedAt: string | null;
@@ -235,6 +337,7 @@ async function fetchDatabaseLicenseStatus(keyHash?: string): Promise<RemoteLicen
         matchedStatus?: RemoteLicenseStatusResponse['matchedStatus'];
         bootstrapAvailable?: boolean;
         developerKeyConfigured?: boolean;
+        systemConfig?: AppSystemConfig;
         remoteAppEnabled?: boolean;
         remoteDisabledMessage?: string | null;
         remoteControlUpdatedAt?: string | null;
@@ -249,11 +352,23 @@ async function fetchDatabaseLicenseStatus(keyHash?: string): Promise<RemoteLicen
       const remoteControlUpdatedAt =
         typeof data.remoteControlUpdatedAt === 'string' ? data.remoteControlUpdatedAt : null;
 
-      saveStoredRemoteControl({
-        appEnabled: remoteAppEnabled,
-        disabledMessage: remoteDisabledMessage,
-        updatedAt: remoteControlUpdatedAt,
-      });
+      const systemConfig = data.systemConfig
+        ? sanitizeSystemConfigClient(data.systemConfig, DEFAULT_SYSTEM_CONFIG)
+        : sanitizeSystemConfigClient(
+            {
+              app_mode: !remoteAppEnabled
+                ? 'dev'
+                : data.hasActiveDatabaseLicense
+                  ? 'pro'
+                  : 'trial',
+              is_locked: !remoteAppEnabled,
+              lock_message: remoteDisabledMessage,
+              updated_at: remoteControlUpdatedAt,
+            },
+            DEFAULT_SYSTEM_CONFIG
+          );
+
+      saveStoredSystemConfig(systemConfig);
 
       return {
         reachable: true,
@@ -261,6 +376,7 @@ async function fetchDatabaseLicenseStatus(keyHash?: string): Promise<RemoteLicen
         matchedStatus: data.matchedStatus || 'none',
         bootstrapAvailable: Boolean(data.bootstrapAvailable),
         developerKeyConfigured: Boolean(data.developerKeyConfigured),
+        systemConfig,
         remoteAppEnabled,
         remoteDisabledMessage,
         remoteControlUpdatedAt,
@@ -276,43 +392,42 @@ async function fetchDatabaseLicenseStatus(keyHash?: string): Promise<RemoteLicen
     const supabase = getSupabaseProbeClient({ role: 'anon' });
     if (supabase) {
       try {
-        const [{ data, error }, remoteRpc] = await Promise.all([
+        const [{ data, error }, sysConfigRpc, remoteRpc] = await Promise.all([
           supabase.rpc('check_active_license_status', {
             p_key_hash: keyHash || null,
           }),
+          supabase.rpc('get_app_system_config'),
           supabase.rpc('get_remote_app_status'),
         ]);
 
-        const remotePayload =
-          !remoteRpc.error && remoteRpc.data && typeof remoteRpc.data === 'object'
-            ? (remoteRpc.data as {
-                appEnabled?: boolean;
-                disabledMessage?: string | null;
-                updatedAt?: string | null;
-              })
-            : null;
-        const remoteAppEnabled =
-          remotePayload && typeof remotePayload.appEnabled === 'boolean'
-            ? remotePayload.appEnabled
-            : true;
-        const remoteDisabledMessage =
-          remotePayload &&
-          typeof remotePayload.disabledMessage === 'string' &&
-          remotePayload.disabledMessage.trim()
-            ? remotePayload.disabledMessage.trim()
-            : null;
-        const remoteControlUpdatedAt =
-          remotePayload && typeof remotePayload.updatedAt === 'string'
-            ? remotePayload.updatedAt
-            : null;
-
-        if (!remoteRpc.error && remotePayload) {
-          saveStoredRemoteControl({
-            appEnabled: remoteAppEnabled,
-            disabledMessage: remoteDisabledMessage,
-            updatedAt: remoteControlUpdatedAt,
-          });
+        const cached = readStoredSystemConfig();
+        let systemConfig = cached;
+        if (!sysConfigRpc.error && sysConfigRpc.data && typeof sysConfigRpc.data === 'object') {
+          systemConfig = sanitizeSystemConfigClient(sysConfigRpc.data, cached);
+        } else if (!remoteRpc.error && remoteRpc.data && typeof remoteRpc.data === 'object') {
+          const remotePayload = remoteRpc.data as {
+            appEnabled?: boolean;
+            disabledMessage?: string | null;
+            updatedAt?: string | null;
+          };
+          const appEnabled =
+            typeof remotePayload.appEnabled === 'boolean' ? remotePayload.appEnabled : true;
+          systemConfig = sanitizeSystemConfigClient(
+            {
+              app_mode: appEnabled ? cached.app_mode : 'dev',
+              is_locked: !appEnabled,
+              lock_message: remotePayload.disabledMessage ?? cached.lock_message,
+              updated_at: remotePayload.updatedAt ?? cached.updated_at,
+            },
+            cached
+          );
         }
+
+        saveStoredSystemConfig(systemConfig);
+        const blocked =
+          systemConfig.app_mode === 'dev' ||
+          systemConfig.is_locked ||
+          isTrialConfigExpired(systemConfig);
 
         if (!error && data && typeof data === 'object') {
           const payload = data as {
@@ -328,10 +443,26 @@ async function fetchDatabaseLicenseStatus(keyHash?: string): Promise<RemoteLicen
             matchedStatus: payload.matchedStatus || 'none',
             bootstrapAvailable: totalLicenses === 0,
             developerKeyConfigured: false,
-            remoteAppEnabled,
-            remoteDisabledMessage,
-            remoteControlUpdatedAt,
+            systemConfig,
+            remoteAppEnabled: !blocked,
+            remoteDisabledMessage: systemConfig.lock_message,
+            remoteControlUpdatedAt: systemConfig.updated_at,
             activeLicense: payload.license || null,
+          };
+        }
+
+        if (!sysConfigRpc.error || !remoteRpc.error) {
+          return {
+            reachable: true,
+            hasActiveDatabaseLicense: systemConfig.app_mode === 'pro',
+            matchedStatus: 'none',
+            bootstrapAvailable: false,
+            developerKeyConfigured: false,
+            systemConfig,
+            remoteAppEnabled: !blocked,
+            remoteDisabledMessage: systemConfig.lock_message,
+            remoteControlUpdatedAt: systemConfig.updated_at,
+            activeLicense: null,
           };
         }
       } catch {
@@ -340,16 +471,21 @@ async function fetchDatabaseLicenseStatus(keyHash?: string): Promise<RemoteLicen
     }
   }
 
-  const cachedRemote = readStoredRemoteControl();
+  const cachedConfig = readStoredSystemConfig();
+  const cachedBlocked =
+    cachedConfig.app_mode === 'dev' ||
+    cachedConfig.is_locked ||
+    isTrialConfigExpired(cachedConfig);
   return {
     reachable: false,
-    hasActiveDatabaseLicense: false,
+    hasActiveDatabaseLicense: cachedConfig.app_mode === 'pro',
     matchedStatus: 'none',
     bootstrapAvailable: false,
     developerKeyConfigured: false,
-    remoteAppEnabled: cachedRemote.appEnabled,
-    remoteDisabledMessage: cachedRemote.disabledMessage,
-    remoteControlUpdatedAt: cachedRemote.updatedAt,
+    systemConfig: cachedConfig,
+    remoteAppEnabled: !cachedBlocked,
+    remoteDisabledMessage: cachedConfig.lock_message,
+    remoteControlUpdatedAt: cachedConfig.updated_at,
     activeLicense: null,
   };
 }
@@ -368,6 +504,7 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
         reason: 'revoked',
         bootstrapAvailable: remote.bootstrapAvailable,
         developerKeyConfigured: remote.developerKeyConfigured,
+        systemConfig: remote.systemConfig,
         remoteAppEnabled: remote.remoteAppEnabled,
         remoteDisabledMessage: remote.remoteDisabledMessage,
         remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
@@ -383,6 +520,7 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
         reason: 'expired',
         bootstrapAvailable: remote.bootstrapAvailable,
         developerKeyConfigured: remote.developerKeyConfigured,
+        systemConfig: remote.systemConfig,
         remoteAppEnabled: remote.remoteAppEnabled,
         remoteDisabledMessage: remote.remoteDisabledMessage,
         remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
@@ -402,6 +540,7 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
         source: 'database',
         bootstrapAvailable: false,
         developerKeyConfigured: remote.developerKeyConfigured,
+        systemConfig: remote.systemConfig,
         remoteAppEnabled: remote.remoteAppEnabled,
         remoteDisabledMessage: remote.remoteDisabledMessage,
         remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
@@ -413,12 +552,13 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
     }
 
     return {
-      unlocked: false,
+      unlocked: remote.systemConfig.app_mode === 'pro' && !remote.systemConfig.is_locked,
       license: null,
       source: null,
       reason: 'missing',
       bootstrapAvailable: remote.bootstrapAvailable,
       developerKeyConfigured: remote.developerKeyConfigured,
+      systemConfig: remote.systemConfig,
       remoteAppEnabled: remote.remoteAppEnabled,
       remoteDisabledMessage: remote.remoteDisabledMessage,
       remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
@@ -432,6 +572,7 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
       source: 'localStorage',
       bootstrapAvailable: false,
       developerKeyConfigured: false,
+      systemConfig: remote.systemConfig,
       remoteAppEnabled: remote.remoteAppEnabled,
       remoteDisabledMessage: remote.remoteDisabledMessage,
       remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
@@ -439,12 +580,13 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
   }
 
   return {
-    unlocked: false,
+    unlocked: remote.systemConfig.app_mode === 'pro' && !remote.systemConfig.is_locked,
     license: null,
     source: null,
     reason: 'missing',
     bootstrapAvailable: false,
     developerKeyConfigured: false,
+    systemConfig: remote.systemConfig,
     remoteAppEnabled: remote.remoteAppEnabled,
     remoteDisabledMessage: remote.remoteDisabledMessage,
     remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
@@ -669,6 +811,7 @@ export async function authenticateDeveloperMasterKey(masterKey: string): Promise
       token?: string;
       expiresAt?: string;
       developerKeyConfigured?: boolean;
+      systemConfig?: AppSystemConfig;
       remoteAppEnabled?: boolean;
       remoteDisabledMessage?: string | null;
       remoteControlUpdatedAt?: string | null;
@@ -686,17 +829,23 @@ export async function authenticateDeveloperMasterKey(masterKey: string): Promise
       };
     }
 
+    const systemConfig = payload.systemConfig
+      ? sanitizeSystemConfigClient(payload.systemConfig, DEFAULT_SYSTEM_CONFIG)
+      : readStoredSystemConfig();
+    saveStoredSystemConfig(systemConfig);
+
     return {
       ok: true,
       token: payload.token,
       expiresAt: payload.expiresAt,
       snapshot: {
         developerKeyConfigured: Boolean(payload.developerKeyConfigured),
+        systemConfig,
         remoteAppEnabled:
           typeof payload.remoteAppEnabled === 'boolean' ? payload.remoteAppEnabled : true,
         remoteDisabledMessage: payload.remoteDisabledMessage ?? null,
         remoteControlUpdatedAt: payload.remoteControlUpdatedAt ?? null,
-        edition: payload.edition === 'pro' ? 'pro' : 'trial',
+        edition: systemConfig.app_mode === 'pro' ? 'pro' : 'trial',
         activeLicense: payload.activeLicense ?? null,
         totalLicenses: payload.totalLicenses,
         licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
@@ -735,18 +884,24 @@ export async function fetchDeveloperControlStatus(devToken: string): Promise<{
     };
 
     if (!res.ok || !payload.ok) {
-      return { ok: false, error: payload.error || 'Gagal memuat status panel kendali pembuat.' };
+      return { ok: false, error: payload.error || 'Sesi Super Admin tidak valid atau telah berakhir.' };
     }
+
+    const systemConfig = payload.systemConfig
+      ? sanitizeSystemConfigClient(payload.systemConfig, DEFAULT_SYSTEM_CONFIG)
+      : readStoredSystemConfig();
+    saveStoredSystemConfig(systemConfig);
 
     return {
       ok: true,
       snapshot: {
         developerKeyConfigured: Boolean(payload.developerKeyConfigured),
+        systemConfig,
         remoteAppEnabled:
           typeof payload.remoteAppEnabled === 'boolean' ? payload.remoteAppEnabled : true,
         remoteDisabledMessage: payload.remoteDisabledMessage ?? null,
         remoteControlUpdatedAt: payload.remoteControlUpdatedAt ?? null,
-        edition: payload.edition === 'pro' ? 'pro' : 'trial',
+        edition: systemConfig.app_mode === 'pro' ? 'pro' : 'trial',
         activeLicense: payload.activeLicense ?? null,
         totalLicenses: payload.totalLicenses,
         licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
@@ -757,12 +912,70 @@ export async function fetchDeveloperControlStatus(devToken: string): Promise<{
   }
 }
 
+export async function updateAppSystemConfig(
+  devToken: string,
+  patch: Partial<{
+    app_mode: AppMode;
+    is_locked: boolean;
+    lock_message: string | null;
+    trial_expires_at: string | null;
+    active_license_key: string | null;
+  }>
+): Promise<{
+  ok: boolean;
+  systemConfig?: AppSystemConfig;
+  error?: string;
+}> {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    const res = await fetch('/api/license', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${devToken}`,
+      },
+      body: JSON.stringify({
+        action: 'dev_set_system_config',
+        ...patch,
+      }),
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      systemConfig?: AppSystemConfig;
+      error?: string;
+    };
+
+    if (!res.ok || !payload.ok || !payload.systemConfig) {
+      return {
+        ok: false,
+        error: payload.error || 'Gagal menyimpan konfigurasi mode aplikasi.',
+      };
+    }
+
+    const saved = sanitizeSystemConfigClient(payload.systemConfig, DEFAULT_SYSTEM_CONFIG);
+    saveStoredSystemConfig(saved);
+    notifyRemoteControlBroadcast();
+
+    return { ok: true, systemConfig: saved };
+  } catch {
+    return {
+      ok: false,
+      error: 'Gagal menghubungi server untuk memperbarui konfigurasi sistem.',
+    };
+  }
+}
+
 export async function setRemoteAppEnabled(
   devToken: string,
   enabled?: boolean,
   lockMessage?: string
 ): Promise<{
   ok: boolean;
+  systemConfig?: AppSystemConfig;
   remoteAppEnabled?: boolean;
   remoteDisabledMessage?: string | null;
   remoteControlUpdatedAt?: string | null;
@@ -788,6 +1001,7 @@ export async function setRemoteAppEnabled(
 
     const payload = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
+      systemConfig?: AppSystemConfig;
       remoteAppEnabled?: boolean;
       remoteDisabledMessage?: string | null;
       remoteControlUpdatedAt?: string | null;
@@ -796,6 +1010,19 @@ export async function setRemoteAppEnabled(
 
     if (!res.ok || !payload.ok) {
       return { ok: false, error: payload.error || 'Gagal memperbarui status aplikasi jarak jauh.' };
+    }
+
+    if (payload.systemConfig) {
+      const saved = sanitizeSystemConfigClient(payload.systemConfig, DEFAULT_SYSTEM_CONFIG);
+      saveStoredSystemConfig(saved);
+      notifyRemoteControlBroadcast();
+      return {
+        ok: true,
+        systemConfig: saved,
+        remoteAppEnabled: payload.remoteAppEnabled,
+        remoteDisabledMessage: payload.remoteDisabledMessage ?? null,
+        remoteControlUpdatedAt: payload.remoteControlUpdatedAt ?? null,
+      };
     }
 
     const nextEnabled =
@@ -828,10 +1055,12 @@ export async function setRemoteAppEnabled(
 export async function createDeveloperLicenseKey(
   devToken: string,
   holderName?: string,
-  customKey?: string
+  customKey?: string,
+  activateImmediately = false
 ): Promise<{
   ok: boolean;
   generatedKey?: string;
+  systemConfig?: AppSystemConfig;
   licenses?: DeveloperLicenseRecord[];
   error?: string;
 }> {
@@ -848,6 +1077,7 @@ export async function createDeveloperLicenseKey(
         action: 'dev_create_key',
         holderName: holderName?.trim() || undefined,
         licenseKey: customKey?.trim() || undefined,
+        activateImmediately,
       }),
       signal: controller.signal,
     });
@@ -856,6 +1086,7 @@ export async function createDeveloperLicenseKey(
     const payload = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       generatedKey?: string;
+      systemConfig?: AppSystemConfig;
       licenses?: DeveloperLicenseRecord[];
       error?: string;
     };
@@ -864,14 +1095,132 @@ export async function createDeveloperLicenseKey(
       return { ok: false, error: payload.error || 'Gagal membuat license key baru.' };
     }
 
+    if (payload.systemConfig) {
+      saveStoredSystemConfig(
+        sanitizeSystemConfigClient(payload.systemConfig, DEFAULT_SYSTEM_CONFIG)
+      );
+    }
     notifyRemoteControlBroadcast();
     return {
       ok: true,
       generatedKey: payload.generatedKey,
+      systemConfig: payload.systemConfig,
       licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
     };
   } catch {
     return { ok: false, error: 'Gagal menghubungi server untuk membuat license key.' };
+  }
+}
+
+export async function activateDeveloperLicenseKey(
+  devToken: string,
+  keyHash: string
+): Promise<{
+  ok: boolean;
+  systemConfig?: AppSystemConfig;
+  licenses?: DeveloperLicenseRecord[];
+  error?: string;
+}> {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    const res = await fetch('/api/license', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${devToken}`,
+      },
+      body: JSON.stringify({
+        action: 'dev_activate_key',
+        keyHash,
+      }),
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      systemConfig?: AppSystemConfig;
+      licenses?: DeveloperLicenseRecord[];
+      error?: string;
+    };
+
+    if (!res.ok || !payload.ok) {
+      return { ok: false, error: payload.error || 'Gagal mengaktifkan license key.' };
+    }
+
+    if (payload.systemConfig) {
+      saveStoredSystemConfig(
+        sanitizeSystemConfigClient(payload.systemConfig, DEFAULT_SYSTEM_CONFIG)
+      );
+    }
+    notifyRemoteControlBroadcast();
+
+    return {
+      ok: true,
+      systemConfig: payload.systemConfig,
+      licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
+    };
+  } catch {
+    return { ok: false, error: 'Gagal menghubungi server untuk mengaktifkan license key.' };
+  }
+}
+
+export async function revokeDeveloperLicenseKey(
+  devToken: string,
+  keyHash: string
+): Promise<{
+  ok: boolean;
+  systemConfig?: AppSystemConfig;
+  licenses?: DeveloperLicenseRecord[];
+  error?: string;
+}> {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    const res = await fetch('/api/license', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${devToken}`,
+      },
+      body: JSON.stringify({
+        action: 'dev_revoke_key',
+        keyHash,
+      }),
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      systemConfig?: AppSystemConfig;
+      licenses?: DeveloperLicenseRecord[];
+      error?: string;
+    };
+
+    if (!res.ok || !payload.ok) {
+      return { ok: false, error: payload.error || 'Gagal mencabut license key.' };
+    }
+
+    const stored = readStoredLicense();
+    if (stored && stored.keyHash.toLowerCase() === keyHash.toLowerCase()) {
+      clearStoredLicense();
+    }
+    if (payload.systemConfig) {
+      saveStoredSystemConfig(
+        sanitizeSystemConfigClient(payload.systemConfig, DEFAULT_SYSTEM_CONFIG)
+      );
+    }
+    notifyRemoteControlBroadcast();
+
+    return {
+      ok: true,
+      systemConfig: payload.systemConfig,
+      licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
+    };
+  } catch {
+    return { ok: false, error: 'Gagal menghubungi server untuk mencabut license key.' };
   }
 }
 
@@ -880,6 +1229,7 @@ export async function deleteDeveloperLicenseKey(
   keyHash: string
 ): Promise<{
   ok: boolean;
+  systemConfig?: AppSystemConfig;
   edition?: 'pro' | 'trial';
   activeLicense?: Omit<ActiveLicenseRecord, 'source'> | null;
   licenses?: DeveloperLicenseRecord[];
@@ -904,6 +1254,7 @@ export async function deleteDeveloperLicenseKey(
 
     const payload = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
+      systemConfig?: AppSystemConfig;
       edition?: 'pro' | 'trial';
       activeLicense?: Omit<ActiveLicenseRecord, 'source'> | null;
       licenses?: DeveloperLicenseRecord[];
@@ -918,10 +1269,16 @@ export async function deleteDeveloperLicenseKey(
     if (stored && stored.keyHash.toLowerCase() === keyHash.toLowerCase()) {
       clearStoredLicense();
     }
+    if (payload.systemConfig) {
+      saveStoredSystemConfig(
+        sanitizeSystemConfigClient(payload.systemConfig, DEFAULT_SYSTEM_CONFIG)
+      );
+    }
     notifyRemoteControlBroadcast();
 
     return {
       ok: true,
+      systemConfig: payload.systemConfig,
       edition: payload.edition === 'pro' ? 'pro' : 'trial',
       activeLicense: payload.activeLicense ?? null,
       licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
@@ -933,12 +1290,11 @@ export async function deleteDeveloperLicenseKey(
 
 export async function setDeveloperEdition(
   devToken: string,
-  edition: 'pro' | 'trial',
-  holderName?: string
+  edition: 'pro' | 'trial'
 ): Promise<{
   ok: boolean;
   edition?: 'pro' | 'trial';
-  activeLicense?: ActiveLicenseRecord | null;
+  systemConfig?: AppSystemConfig;
   licenses?: DeveloperLicenseRecord[];
   error?: string;
 }> {
@@ -954,7 +1310,6 @@ export async function setDeveloperEdition(
       body: JSON.stringify({
         action: 'dev_set_edition',
         edition,
-        holderName: holderName?.trim() || undefined,
       }),
       signal: controller.signal,
     });
@@ -963,7 +1318,7 @@ export async function setDeveloperEdition(
     const payload = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       edition?: 'pro' | 'trial';
-      activeLicense?: Omit<ActiveLicenseRecord, 'source'> | null;
+      systemConfig?: AppSystemConfig;
       licenses?: DeveloperLicenseRecord[];
       error?: string;
     };
@@ -972,28 +1327,17 @@ export async function setDeveloperEdition(
       return { ok: false, error: payload.error || 'Gagal mengubah edisi aplikasi.' };
     }
 
+    if (payload.systemConfig) {
+      saveStoredSystemConfig(
+        sanitizeSystemConfigClient(payload.systemConfig, DEFAULT_SYSTEM_CONFIG)
+      );
+    }
     notifyRemoteControlBroadcast();
 
-    if (payload.edition === 'pro' && payload.activeLicense) {
-      const saved: ActiveLicenseRecord = {
-        ...payload.activeLicense,
-        status: 'active',
-        source: 'database',
-      };
-      saveStoredLicense(saved);
-      return {
-        ok: true,
-        edition: 'pro',
-        activeLicense: saved,
-        licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
-      };
-    }
-
-    clearStoredLicense();
     return {
       ok: true,
-      edition: 'trial',
-      activeLicense: null,
+      edition: payload.edition === 'pro' ? 'pro' : 'trial',
+      systemConfig: payload.systemConfig,
       licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
     };
   } catch {
@@ -1030,7 +1374,12 @@ export function subscribeRemoteAppControlRealtime(onChange: () => void): () => v
     if (supabase) {
       try {
         const channel = supabase
-          .channel(`remote-app-control-${Math.random().toString(36).slice(2, 8)}`)
+          .channel(`system-config-realtime-${Math.random().toString(36).slice(2, 8)}`)
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'app_system_config' },
+            () => onChange()
+          )
           .on(
             'postgres_changes',
             { event: '*', schema: 'public', table: 'app_remote_control' },

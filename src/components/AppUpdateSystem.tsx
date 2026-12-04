@@ -8,7 +8,6 @@ import {
   X,
 } from 'lucide-react';
 import { useAppUpdate } from '../lib/appUpdate';
-import { useAppLicense } from './LicenseKeyGuard';
 
 /**
  * Banner notifikasi pembaruan di bagian atas layar ketika versi produksi baru terdeteksi.
@@ -167,7 +166,6 @@ export function AppVersionFooter({
     checkForUpdate,
     applyUpdate,
   } = useAppUpdate();
-  const { isPro } = useAppLicense();
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const handleManualCheck = async () => {
@@ -194,14 +192,6 @@ export function AppVersionFooter({
       <div className="inline-flex items-center gap-1.5 min-w-0">
         <span className="font-mono text-[11px] text-[#6E786D] tabular-nums truncate">
           v{currentVersion}
-        </span>
-        <span className="text-[#9BA599]" aria-hidden="true">·</span>
-        <span
-          className={`text-[11px] whitespace-nowrap ${
-            isPro ? 'font-semibold text-[#2B3F29]' : 'font-medium text-[#6E786D]'
-          }`}
-        >
-          {isPro ? 'Versi Pro' : 'Versi Trial'}
         </span>
         {feedback && !updateAvailable && (
           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2B3F29]">

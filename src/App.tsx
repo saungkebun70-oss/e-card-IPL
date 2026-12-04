@@ -864,7 +864,6 @@ export default function App() {
           'arsip_drive',
           'petugas_nfc',
           'keamanan',
-          'lisensi',
         ];
         setSettingsTab(validSettingsTabs.includes(sub) ? sub : 'terpusat');
         setSettingsOpen(true);

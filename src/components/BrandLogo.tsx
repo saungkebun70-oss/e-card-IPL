@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import watermarkMossAsset from '../assets/saung-kebun-watermark-moss.png';
 import watermarkCreamAsset from '../assets/saung-kebun-watermark-cream.png';
 import { useAppBrand } from '../lib/brandContext';
+import { navigateToSuperAdminConsole } from '../lib/superAdminSession';
 
 export const LOGO_SAUNG_KEBUN_SRC = watermarkMossAsset;
 export const DEVELOPER_PANEL_EVENT = 'saungkebun-open-developer-panel';
@@ -244,6 +245,7 @@ export function BrandLogo({
     if (nextCount >= 5) {
       tapCountRef.current = 0;
       event.stopPropagation();
+      navigateToSuperAdminConsole();
       window.dispatchEvent(new CustomEvent(DEVELOPER_PANEL_EVENT));
       return;
     }
