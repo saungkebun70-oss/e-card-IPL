@@ -439,12 +439,18 @@ export function LicenseKeyGuard({
   };
 
   const handleSuperAdminConfigUpdated = useCallback(() => {
+    setSystemConfig(readStoredSystemConfig());
     void runVerificationCheck(false);
   }, [runVerificationCheck]);
 
-  const handleNavigateOutOfSuperAdmin = useCallback((options?: { replace?: boolean }) => {
-    navigateOutOfSuperAdminConsole('/', { replace: options?.replace ?? true });
-  }, []);
+  const handleNavigateOutOfSuperAdmin = useCallback(
+    (options?: { replace?: boolean }) => {
+      setSystemConfig(readStoredSystemConfig());
+      navigateOutOfSuperAdminConsole('/', { replace: options?.replace ?? true });
+      void runVerificationCheck(false);
+    },
+    [runVerificationCheck]
+  );
 
   // 1. Rute Terisolasi Super Admin (/superadmin, /superadmin-console, atau ?mode=superadmin)
   if (isSuperAdminRoute) {

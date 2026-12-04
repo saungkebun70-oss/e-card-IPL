@@ -121,6 +121,7 @@ export function SuperAdminConsolePage({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
 
   const applySnapshot = useCallback(
     (
@@ -207,6 +208,11 @@ export function SuperAdminConsolePage({
 
       setDevToken(storedResult.token);
       setSessionExpiresAt(storedResult.expiresAt);
+      setSyncWarning(
+        statusResult.snapshot.supabaseServiceRoleConfigured === false
+          ? 'SUPABASE_SERVICE_ROLE_KEY belum diatur di server. Perubahan mode berlaku di server ini, namun belum otomatis menulis ke tabel public.app_system_config di Supabase.'
+          : null
+      );
       applySnapshot(
         statusResult.snapshot.systemConfig || DEFAULT_SYSTEM_CONFIG,
         statusResult.snapshot.licenses,
@@ -276,6 +282,11 @@ export function SuperAdminConsolePage({
       setDevToken(res.token);
       setSessionExpiresAt(res.expiresAt || null);
       setMasterInput('');
+      setSyncWarning(
+        res.snapshot.supabaseServiceRoleConfigured === false
+          ? 'SUPABASE_SERVICE_ROLE_KEY belum diatur di server. Perubahan mode berlaku di server ini, namun belum otomatis menulis ke tabel public.app_system_config di Supabase.'
+          : null
+      );
       applySnapshot(res.snapshot.systemConfig, res.snapshot.licenses, { notifyParent: true });
       setSuccessMsg('Autentikasi Super Admin berhasil. Sesi terenkripsi sementara aktif.');
     } catch {
@@ -354,12 +365,13 @@ export function SuperAdminConsolePage({
         return;
       }
 
+      setSyncWarning(res.syncWarning || null);
       applySnapshot(res.systemConfig, licenses);
       setSuccessMsg(
         mode === 'pro'
-          ? 'Mode diubah ke Versi Pro (Aktif Penuh) secara real-time di seluruh perangkat.'
+          ? 'Mode diubah ke Versi Pro (Aktif Penuh) dan kunci aplikasi dibuka.'
           : mode === 'trial'
-            ? 'Mode diubah ke Versi Trial (Uji Coba Terbatas) dengan banner indikator aktif.'
+            ? 'Mode diubah ke Versi Trial (Uji Coba Terbatas) dan kunci aplikasi dibuka.'
             : 'Dev Mode diaktifkan. Seluruh pengguna publik langsung diblokir dengan layar pemeliharaan.'
       );
     } finally {
@@ -385,8 +397,13 @@ export function SuperAdminConsolePage({
         }
         return;
       }
+      setSyncWarning(res.syncWarning || null);
       applySnapshot(res.systemConfig, licenses);
-      setSuccessMsg('Pesan dan status kunci aplikasi berhasil diperbarui secara real-time.');
+      setSuccessMsg(
+        nextLocked === false
+          ? 'Kunci aplikasi dibuka. Pengguna publik kini dapat mengakses aplikasi kembali.'
+          : 'Pesan dan status kunci aplikasi berhasil diperbarui secara real-time.'
+      );
     } finally {
       setBusyAction(null);
     }
@@ -559,13 +576,17 @@ export function SuperAdminConsolePage({
 
   const trialExpired = isTrialConfigExpired(systemConfig);
   const currentModeLabel =
-    systemConfig.app_mode === 'pro'
-      ? 'Versi Pro (Aktif Penuh)'
-      : systemConfig.app_mode === 'dev'
-        ? 'Dev Mode (Pemeliharaan / Nonaktif)'
-        : trialExpired
-          ? 'Versi Trial (Masa Uji Coba Berakhir)'
-          : 'Versi Trial (Uji Coba Terbatas)';
+    systemConfig.app_mode === 'dev'
+      ? 'Dev Mode (Pemeliharaan / Nonaktif)'
+      : systemConfig.is_locked
+        ? systemConfig.app_mode === 'pro'
+          ? 'Versi Pro (Terkunci Darurat)'
+          : 'Versi Trial (Terkunci Darurat)'
+        : systemConfig.app_mode === 'pro'
+          ? 'Versi Pro (Aktif Penuh)'
+          : trialExpired
+            ? 'Versi Trial (Masa Uji Coba Berakhir)'
+            : 'Versi Trial (Uji Coba Terbatas)';
 
   if (isVerifying) {
     return (
@@ -843,6 +864,43 @@ export function SuperAdminConsolePage({
           >
             <CheckCircle2 className="w-4 h-4 text-[#2B3F29] shrink-0 mt-0.5" />
             <span>{successMsg}</span>
+          </div>
+        )}
+
+        {systemConfig.is_locked && systemConfig.app_mode !== 'dev' && (
+          <div
+            role="alert"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-[#E2A898] bg-[#C87058]/14 px-4 py-3.5 text-xs sm:text-sm text-[#7A311E]"
+          >
+            <div className="flex items-start gap-2.5">
+              <Lock className="w-4 h-4 text-[#A44831] shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Kunci Darurat (is_locked = true) Masih Aktif</p>
+                <p className="text-xs mt-0.5">
+                  Meskipun mode berada di {systemConfig.app_mode === 'pro' ? 'Versi Pro' : 'Versi Trial'},
+                  aplikasi tetap terkunci untuk warga/pengurus sampai tombol Buka Kunci ditekan.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={Boolean(busyAction)}
+              onClick={() => void handleSaveLockConfig(false)}
+              className="min-h-[38px] px-4 rounded-xl bg-[#2B3F29] hover:bg-[#243825] disabled:opacity-60 text-[#FFFDF8] text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <Unlock className="w-3.5 h-3.5" />
+              <span>Buka Kunci Sekarang</span>
+            </button>
+          </div>
+        )}
+
+        {syncWarning && (
+          <div
+            role="status"
+            className="flex items-start gap-2.5 rounded-2xl border border-[#E2C285] bg-[#F4E4C4]/65 px-4 py-3 text-xs sm:text-sm text-[#5C4114]"
+          >
+            <AlertCircle className="w-4 h-4 text-[#9E6A1C] shrink-0 mt-0.5" />
+            <span>{syncWarning}</span>
           </div>
         )}
 

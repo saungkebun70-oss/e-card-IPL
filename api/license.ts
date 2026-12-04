@@ -492,7 +492,7 @@ async function callSupabaseRest(
       signal: controller.signal,
       headers: {
         apikey: cfg.apiKey,
-        Authorization: `Bearer ${cfg.apiKey}`,
+        ...(cfg.apiKey.startsWith('sb_') ? {} : { Authorization: `Bearer ${cfg.apiKey}` }),
         'Content-Type': 'application/json',
         ...(init.headers || {}),
       },
@@ -844,6 +844,25 @@ async function deleteLicenseFromDatabaseAndStore(targetHash: string): Promise<vo
   }
 }
 
+function parseTimestampMs(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function chooseLatestSystemConfig(
+  localConfig: AppSystemConfig,
+  remoteConfig: AppSystemConfig
+): AppSystemConfig {
+  const localMs = parseTimestampMs(localConfig.updated_at);
+  const remoteMs = parseTimestampMs(remoteConfig.updated_at);
+  if (localMs > 0 && localMs > remoteMs) {
+    return localConfig;
+  }
+  writeServerSystemConfigStore(remoteConfig);
+  return remoteConfig;
+}
+
 async function inspectAppSystemConfig(): Promise<AppSystemConfig> {
   const localConfig = readServerSystemConfigStore();
   const supabaseCfg = getSupabaseServerConfig();
@@ -857,8 +876,7 @@ async function inspectAppSystemConfig(): Promise<AppSystemConfig> {
       );
       if (tableRes.ok && Array.isArray(tableRes.data) && tableRes.data[0]) {
         const sanitized = sanitizeSystemConfig(tableRes.data[0], localConfig);
-        writeServerSystemConfigStore(sanitized);
-        return sanitized;
+        return chooseLatestSystemConfig(localConfig, sanitized);
       }
     }
 
@@ -871,8 +889,7 @@ async function inspectAppSystemConfig(): Promise<AppSystemConfig> {
       const raw = remoteRpc.data as Record<string, unknown>;
       if (typeof raw.app_mode === 'string' || typeof raw.is_locked === 'boolean') {
         const sanitized = sanitizeSystemConfig(raw, localConfig);
-        writeServerSystemConfigStore(sanitized);
-        return sanitized;
+        return chooseLatestSystemConfig(localConfig, sanitized);
       }
       const legacy = sanitizeRemoteControlState(raw);
       const merged = sanitizeSystemConfig(
@@ -886,8 +903,7 @@ async function inspectAppSystemConfig(): Promise<AppSystemConfig> {
         },
         localConfig
       );
-      writeServerSystemConfigStore(merged);
-      return merged;
+      return chooseLatestSystemConfig(localConfig, merged);
     }
 
     // 3. Fallback ke RPC get_app_system_config()
@@ -897,28 +913,35 @@ async function inspectAppSystemConfig(): Promise<AppSystemConfig> {
     });
     if (rpcRes.ok && rpcRes.data && typeof rpcRes.data === 'object') {
       const sanitized = sanitizeSystemConfig(rpcRes.data, localConfig);
-      writeServerSystemConfigStore(sanitized);
-      return sanitized;
+      return chooseLatestSystemConfig(localConfig, sanitized);
     }
   }
   return localConfig;
 }
 
+interface PersistSystemConfigResult {
+  systemConfig: AppSystemConfig;
+  supabaseSynced: boolean;
+  syncWarning?: string;
+}
+
 async function persistAppSystemConfig(
   patch: Partial<AppSystemConfig>
-): Promise<AppSystemConfig> {
+): Promise<PersistSystemConfigResult> {
   const previous = await inspectAppSystemConfig();
   const requestedMode =
     patch.app_mode === 'pro' || patch.app_mode === 'trial' || patch.app_mode === 'dev'
       ? patch.app_mode
       : previous.app_mode;
 
+  // Saat berpindah ke Versi Pro atau Trial, pastikan is_locked selalu dibuka (false)
+  // kecuali pemanggil secara eksplisit mengirim is_locked: true (tombol Kunci Darurat)
   const nextLocked =
     requestedMode === 'dev'
       ? true
       : typeof patch.is_locked === 'boolean'
         ? patch.is_locked
-        : patch.app_mode && patch.app_mode !== previous.app_mode
+        : patch.app_mode === 'pro' || patch.app_mode === 'trial'
           ? false
           : previous.is_locked;
 
@@ -957,25 +980,63 @@ async function persistAppSystemConfig(
   writeServerSystemConfigStore(nextConfig);
 
   const supabaseCfg = getSupabaseServerConfig();
-  if (supabaseCfg && supabaseCfg.isServiceRole) {
-    await callSupabaseRest(supabaseCfg, 'app_system_config?on_conflict=id', {
+  let supabaseSynced = false;
+  let syncWarning: string | undefined;
+
+  if (!supabaseCfg) {
+    supabaseSynced = true;
+  } else if (!supabaseCfg.isServiceRole) {
+    supabaseSynced = false;
+    syncWarning =
+      'SUPABASE_SERVICE_ROLE_KEY belum diatur di server. Mode sudah berlaku di server ini, namun tabel public.app_system_config di Supabase belum diperbarui.';
+  } else {
+    const payload = {
+      id: 'global',
+      app_mode: nextConfig.app_mode,
+      is_locked: nextConfig.is_locked,
+      lock_message: nextConfig.lock_message,
+      trial_expires_at: nextConfig.trial_expires_at,
+      active_license_key: nextConfig.active_license_key,
+      updated_at: nextConfig.updated_at,
+    };
+
+    const hasWrittenRow = (res: { ok: boolean; data: unknown }) =>
+      res.ok && Array.isArray(res.data) && res.data.length > 0;
+
+    let dbRes = await callSupabaseRest(supabaseCfg, 'app_system_config?on_conflict=id', {
       method: 'POST',
       headers: {
-        Prefer: 'resolution=merge-duplicates,return=minimal',
+        Prefer: 'resolution=merge-duplicates,return=representation',
       },
-      body: JSON.stringify({
-        id: 'global',
-        app_mode: nextConfig.app_mode,
-        is_locked: nextConfig.is_locked,
-        lock_message: nextConfig.lock_message,
-        trial_expires_at: nextConfig.trial_expires_at,
-        active_license_key: nextConfig.active_license_key,
-        updated_at: nextConfig.updated_at,
-      }),
+      body: JSON.stringify(payload),
     });
 
+    if (!hasWrittenRow(dbRes)) {
+      dbRes = await callSupabaseRest(supabaseCfg, 'app_system_config?id=eq.global', {
+        method: 'PATCH',
+        headers: {
+          Prefer: 'return=representation',
+        },
+        body: JSON.stringify({
+          app_mode: nextConfig.app_mode,
+          is_locked: nextConfig.is_locked,
+          lock_message: nextConfig.lock_message,
+          trial_expires_at: nextConfig.trial_expires_at,
+          active_license_key: nextConfig.active_license_key,
+          updated_at: nextConfig.updated_at,
+        }),
+      });
+    }
+
+    if (hasWrittenRow(dbRes)) {
+      supabaseSynced = true;
+    } else {
+      supabaseSynced = false;
+      syncWarning = `Gagal memperbarui baris id='global' di tabel public.app_system_config (HTTP ${dbRes.status}). Pastikan SUPABASE_SERVICE_ROLE_KEY berisi service_role key yang benar.`;
+    }
+
     const remoteMirror = computeRemoteControlFromConfig(nextConfig);
-    await callSupabaseRest(supabaseCfg, 'app_remote_control?on_conflict=id', {
+    const mirrorRes = await callSupabaseRest(supabaseCfg, 'app_remote_control?on_conflict=id', {
       method: 'POST',
       headers: {
         Prefer: 'resolution=merge-duplicates,return=minimal',
@@ -987,9 +1048,22 @@ async function persistAppSystemConfig(
         updated_at: nextConfig.updated_at,
       }),
     });
+    if (!mirrorRes.ok) {
+      await callSupabaseRest(supabaseCfg, 'app_remote_control?id=eq.global', {
+        method: 'PATCH',
+        headers: {
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({
+          app_enabled: remoteMirror.appEnabled,
+          disabled_message: remoteMirror.disabledMessage,
+          updated_at: nextConfig.updated_at,
+        }),
+      });
+    }
   }
 
-  return nextConfig;
+  return { systemConfig: nextConfig, supabaseSynced, syncWarning };
 }
 
 export default async function handler(req: VercelReq, res: VercelRes): Promise<void> {
@@ -1125,12 +1199,14 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       inspectAllLicensesForDeveloper(),
     ]);
     const remoteControl = computeRemoteControlFromConfig(systemConfig);
+    const supabaseCfgForAuth = getSupabaseServerConfig();
 
     res.status(200).json({
       ok: true,
       token: sessionToken.token,
       expiresAt: sessionToken.expiresAt,
       developerKeyConfigured: true,
+      supabaseServiceRoleConfigured: Boolean(supabaseCfgForAuth?.isServiceRole),
       systemConfig,
       remoteAppEnabled: remoteControl.appEnabled,
       remoteDisabledMessage: remoteControl.disabledMessage,
@@ -1157,9 +1233,11 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       inspectAllLicensesForDeveloper(),
     ]);
     const remoteControl = computeRemoteControlFromConfig(systemConfig);
+    const supabaseCfgForStatus = getSupabaseServerConfig();
     res.status(200).json({
       ok: true,
       developerKeyConfigured: true,
+      supabaseServiceRoleConfigured: Boolean(supabaseCfgForStatus?.isServiceRole),
       systemConfig,
       remoteAppEnabled: remoteControl.appEnabled,
       remoteDisabledMessage: remoteControl.disabledMessage,
@@ -1229,12 +1307,15 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
           : null;
     }
 
-    const systemConfig = await persistAppSystemConfig(patch);
+    const persisted = await persistAppSystemConfig(patch);
+    const { systemConfig, supabaseSynced, syncWarning } = persisted;
     const remoteControl = computeRemoteControlFromConfig(systemConfig);
 
     res.status(200).json({
       ok: true,
       systemConfig,
+      supabaseSynced,
+      syncWarning,
       remoteAppEnabled: remoteControl.appEnabled,
       remoteDisabledMessage: remoteControl.disabledMessage,
       remoteControlUpdatedAt: remoteControl.updatedAt,
@@ -1266,7 +1347,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
             : currentConfig.lock_message || '';
     const message = rawMsg.trim() ? rawMsg.trim().slice(0, 280) : null;
 
-    const systemConfig = await persistAppSystemConfig({
+    const persisted = await persistAppSystemConfig({
       app_mode: nextEnabled
         ? currentConfig.app_mode === 'dev'
           ? 'pro'
@@ -1275,11 +1356,14 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       is_locked: !nextEnabled,
       lock_message: message,
     });
+    const { systemConfig, supabaseSynced, syncWarning } = persisted;
     const remoteControl = computeRemoteControlFromConfig(systemConfig);
 
     res.status(200).json({
       ok: true,
       systemConfig,
+      supabaseSynced,
+      syncWarning,
       remoteAppEnabled: remoteControl.appEnabled,
       remoteDisabledMessage: remoteControl.disabledMessage,
       remoteControlUpdatedAt: remoteControl.updatedAt,
@@ -1329,12 +1413,17 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
 
     await persistLicenseToDatabaseAndStore(record);
     let systemConfig = await inspectAppSystemConfig();
+    let supabaseSynced = true;
+    let syncWarning: string | undefined;
     if (body.activateImmediately === true) {
-      systemConfig = await persistAppSystemConfig({
+      const persisted = await persistAppSystemConfig({
         app_mode: 'pro',
         is_locked: false,
         active_license_key: record.licenseKeyMasked,
       });
+      systemConfig = persisted.systemConfig;
+      supabaseSynced = persisted.supabaseSynced;
+      syncWarning = persisted.syncWarning;
     }
     const licenses = await inspectAllLicensesForDeveloper();
 
@@ -1343,6 +1432,8 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       generatedKey,
       license: toPublicLicense(record),
       systemConfig,
+      supabaseSynced,
+      syncWarning,
       licenses,
     });
     return;
@@ -1383,7 +1474,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     };
     await persistLicenseToDatabaseAndStore(updatedRecord);
 
-    const systemConfig = await persistAppSystemConfig({
+    const { systemConfig, supabaseSynced, syncWarning } = await persistAppSystemConfig({
       app_mode: 'pro',
       is_locked: false,
       active_license_key: updatedRecord.licenseKeyMasked,
@@ -1393,6 +1484,8 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     res.status(200).json({
       ok: true,
       systemConfig,
+      supabaseSynced,
+      syncWarning,
       activeLicense: toPublicLicense(updatedRecord),
       licenses,
     });
@@ -1436,7 +1529,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     const currentConfig = await inspectAppSystemConfig();
     const systemConfig =
       currentConfig.active_license_key === target.licenseKeyMasked
-        ? await persistAppSystemConfig({ active_license_key: null })
+        ? (await persistAppSystemConfig({ active_license_key: null })).systemConfig
         : currentConfig;
 
     const licenses = await inspectAllLicensesForDeveloper();
@@ -1475,7 +1568,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     const currentConfig = await inspectAppSystemConfig();
     const systemConfig =
       deleted && currentConfig.active_license_key === deleted.licenseKeyMasked
-        ? await persistAppSystemConfig({ active_license_key: null })
+        ? (await persistAppSystemConfig({ active_license_key: null })).systemConfig
         : currentConfig;
 
     const [dbStatus, licenses] = await Promise.all([
@@ -1508,7 +1601,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       return;
     }
 
-    const systemConfig = await persistAppSystemConfig({
+    const { systemConfig, supabaseSynced, syncWarning } = await persistAppSystemConfig({
       app_mode: targetEdition,
       is_locked: false,
     });
@@ -1517,6 +1610,8 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       ok: true,
       edition: targetEdition,
       systemConfig,
+      supabaseSynced,
+      syncWarning,
       licenses,
     });
     return;
@@ -1554,7 +1649,7 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       );
     }
 
-    const systemConfig = await persistAppSystemConfig({
+    const { systemConfig } = await persistAppSystemConfig({
       app_mode: 'trial',
       is_locked: false,
       active_license_key: null,

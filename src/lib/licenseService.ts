@@ -64,6 +64,7 @@ export interface DeveloperLicenseRecord {
 
 export interface DeveloperControlSnapshot {
   developerKeyConfigured: boolean;
+  supabaseServiceRoleConfigured?: boolean;
   systemConfig: AppSystemConfig;
   remoteAppEnabled: boolean;
   remoteDisabledMessage: string | null;
@@ -858,6 +859,7 @@ export async function authenticateDeveloperMasterKey(masterKey: string): Promise
       token?: string;
       expiresAt?: string;
       developerKeyConfigured?: boolean;
+      supabaseServiceRoleConfigured?: boolean;
       systemConfig?: AppSystemConfig;
       remoteAppEnabled?: boolean;
       remoteDisabledMessage?: string | null;
@@ -887,6 +889,7 @@ export async function authenticateDeveloperMasterKey(masterKey: string): Promise
       expiresAt: payload.expiresAt,
       snapshot: {
         developerKeyConfigured: Boolean(payload.developerKeyConfigured),
+        supabaseServiceRoleConfigured: payload.supabaseServiceRoleConfigured,
         systemConfig,
         remoteAppEnabled:
           typeof payload.remoteAppEnabled === 'boolean' ? payload.remoteAppEnabled : true,
@@ -961,6 +964,7 @@ export async function fetchDeveloperControlStatus(
       ok: true,
       snapshot: {
         developerKeyConfigured: Boolean(payload.developerKeyConfigured),
+        supabaseServiceRoleConfigured: payload.supabaseServiceRoleConfigured,
         systemConfig,
         remoteAppEnabled:
           typeof payload.remoteAppEnabled === 'boolean' ? payload.remoteAppEnabled : true,
@@ -998,6 +1002,8 @@ export async function updateAppSystemConfig(
 ): Promise<{
   ok: boolean;
   systemConfig?: AppSystemConfig;
+  supabaseSynced?: boolean;
+  syncWarning?: string;
   error?: string;
 }> {
   try {
@@ -1020,6 +1026,8 @@ export async function updateAppSystemConfig(
     const payload = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       systemConfig?: AppSystemConfig;
+      supabaseSynced?: boolean;
+      syncWarning?: string;
       error?: string;
     };
 
@@ -1034,7 +1042,12 @@ export async function updateAppSystemConfig(
     saveStoredSystemConfig(saved);
     notifyRemoteControlBroadcast();
 
-    return { ok: true, systemConfig: saved };
+    return {
+      ok: true,
+      systemConfig: saved,
+      supabaseSynced: payload.supabaseSynced,
+      syncWarning: payload.syncWarning,
+    };
   } catch {
     return {
       ok: false,
