@@ -686,7 +686,7 @@ export function LicenseKeyGuard({
                 <button
                   type="submit"
                   disabled={activatingPublicKey}
-                  className="w-full min-h-[44px] px-4 rounded-xl bg-[#2B3F29] hover:bg-[#243825] disabled:opacity-60 text-[#FFFDF8] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                  className="w-full min-h-[46px] px-4 rounded-xl bg-[linear-gradient(180deg,#384E35_0%,#2B3F29_55%,#243825_100%)] hover:brightness-105 active:scale-[0.99] disabled:opacity-60 text-[#FFFDF8] text-xs sm:text-sm font-bold shadow-[0_10px_22px_-8px_rgba(27,42,26,0.5)] border border-white/15 inline-flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   {activatingPublicKey ? (
                     <>
@@ -722,23 +722,33 @@ export function LicenseKeyGuard({
   if (!enforceBlocking || status === 'active' || superAdminVerified) {
     const trialCountdown = formatTrialCountdown(systemConfig.trial_expires_at, nowTickMs);
     const isTimedLicenseActive = Boolean(systemConfig.active_license_key);
+    const expiresAtMs = systemConfig.trial_expires_at
+      ? Date.parse(systemConfig.trial_expires_at)
+      : NaN;
+    const isExpiringSoon =
+      Number.isFinite(expiresAtMs) && expiresAtMs - nowTickMs <= 7 * 24 * 60 * 60 * 1000;
+
     return (
       <LicenseContext.Provider value={contextValue}>
         {publicKeySuccess && (
           <div
             role="status"
-            className="sticky top-0 z-[76] no-print bg-[#2B3F29] text-[#FFFDF8] border-b border-white/15 px-3.5 py-2 shadow-sm"
+            className="sticky top-0 z-[76] no-print bg-[linear-gradient(100deg,#1B2E1E_0%,#264028_55%,#325335_100%)] text-[#FFFDF8] border-b border-[#86EFAC]/25 px-3.5 py-2.5 shadow-[0_8px_24px_-10px_rgba(14,28,16,0.55)]"
           >
-            <div className="max-w-5xl mx-auto flex items-center justify-between gap-2 text-xs">
-              <div className="inline-flex items-center gap-2 font-semibold">
-                <CheckCircle2 className="w-4 h-4 text-[#B7D6B0] shrink-0" />
-                <span>{publicKeySuccess}</span>
+            <div className="max-w-5xl mx-auto flex items-center justify-between gap-2.5 text-xs">
+              <div className="min-w-0 flex items-center gap-2.5">
+                <span className="w-7 h-7 rounded-xl bg-[#86EFAC]/15 border border-[#86EFAC]/30 text-[#A7F3D0] flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-4 h-4" />
+                </span>
+                <span className="font-semibold leading-snug text-[#F5FAF4] truncate">
+                  {publicKeySuccess}
+                </span>
               </div>
               <button
                 type="button"
                 onClick={() => setPublicKeySuccess(null)}
                 aria-label="Tutup pemberitahuan aktivasi"
-                className="p-1 rounded-lg hover:bg-white/10 transition cursor-pointer shrink-0"
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-[#FFFDF8] flex items-center justify-center transition cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -772,39 +782,60 @@ export function LicenseKeyGuard({
           <div
             role="status"
             aria-label={isTimedLicenseActive ? 'Indikator Lisensi Berjangka' : 'Indikator Versi Trial'}
-            className="sticky top-0 z-[65] no-print bg-[#F4E4C4] text-[#4A3410] border-b border-[#E2C285] px-3.5 py-1.5"
+            className="sticky top-0 z-[65] no-print bg-[linear-gradient(100deg,var(--theme-accent)_0%,var(--theme-cta-moss)_58%,var(--theme-accent-2)_100%)] text-[#FFFDF8] border-b border-white/12 px-3 sm:px-4 py-2 shadow-[0_8px_22px_-12px_rgba(16,30,17,0.6)]"
           >
-            <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs">
-              <div className="inline-flex items-center gap-2 font-semibold">
-                <Clock className="w-3.5 h-3.5 text-[#7A5418] shrink-0" />
-                <span>
-                  {isTimedLicenseActive ? 'Lisensi Berjangka Aktif' : 'Versi Trial'}
-                  {trialCountdown
-                    ? ` · ${trialCountdown}`
-                    : isTimedLicenseActive
-                      ? ' · Akses Terbatas'
-                      : ' · Uji Coba Terbatas'}
+            <div className="max-w-5xl mx-auto flex items-center justify-between gap-2.5">
+              <div className="min-w-0 flex-1 flex items-center gap-2.5">
+                <span
+                  className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${
+                    isExpiringSoon
+                      ? 'bg-[#F4D9A0]/16 border-[#F4D9A0]/35 text-[#F6DFA8]'
+                      : 'bg-white/12 border-white/18 text-[#DCEAD8]'
+                  }`}
+                >
+                  {isTimedLicenseActive && !isExpiringSoon ? (
+                    <ShieldCheck className="w-4 h-4" />
+                  ) : (
+                    <Clock className="w-4 h-4" />
+                  )}
                 </span>
+                <div className="min-w-0 leading-tight">
+                  <p className="text-[11.5px] sm:text-xs font-semibold text-[#FFFDF8] tracking-tight truncate">
+                    {isTimedLicenseActive ? 'Lisensi Berjangka Aktif' : 'Versi Trial'}
+                  </p>
+                  <p
+                    className={`text-[10.5px] sm:text-[11px] font-medium tabular-nums truncate mt-0.5 ${
+                      isExpiringSoon ? 'text-[#F6DFA8]' : 'text-[#CBE0C6]'
+                    }`}
+                  >
+                    {trialCountdown
+                      ? trialCountdown
+                      : isTimedLicenseActive
+                        ? 'Akses berjangka aktif'
+                        : 'Uji coba terbatas'}
+                  </p>
+                </div>
               </div>
-              <div className="flex items-center gap-2.5">
+
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
                     setPublicKeyError(null);
                     setShowActivationModal(true);
                   }}
-                  className="min-h-[28px] px-2.5 rounded-lg bg-[#2B3F29] hover:bg-[#243825] text-[#FFFDF8] font-bold text-[11px] inline-flex items-center gap-1 transition cursor-pointer"
+                  className="min-h-[36px] sm:min-h-[38px] px-3 sm:px-3.5 rounded-full bg-[#FFFDF8]/95 hover:bg-[#FFFDF8] active:scale-[0.98] text-[#1F3320] text-[11px] sm:text-xs font-bold shadow-[0_4px_14px_-4px_rgba(10,20,10,0.45)] border border-white/70 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
                 >
-                  <KeyRound className="w-3 h-3" />
+                  <KeyRound className="w-3.5 h-3.5 text-[#2B3F29] shrink-0" />
                   <span>Aktivasi Key</span>
                 </button>
                 {superAdminVerified && (
                   <button
                     type="button"
                     onClick={() => navigateToSuperAdminConsole()}
-                    className="text-[11px] font-bold underline underline-offset-2 text-[#4A3410] hover:text-[#243825] cursor-pointer"
+                    className="min-h-[36px] px-2 text-[11px] font-semibold text-[#DCEAD8] hover:text-white underline underline-offset-2 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Konsol Super Admin
+                    Konsol
                   </button>
                 )}
               </div>
@@ -817,44 +848,63 @@ export function LicenseKeyGuard({
             role="dialog"
             aria-modal="true"
             aria-labelledby="public-activation-modal-title"
-            className="fixed inset-0 z-[92] bg-[#162619]/70 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={(event) => {
+              if (event.target === event.currentTarget && !activatingPublicKey) {
+                setShowActivationModal(false);
+              }
+            }}
+            className="fixed inset-0 z-[92] animate-modal-backdrop bg-[#101E13]/72 backdrop-blur-sm flex items-center justify-center p-4"
           >
-            <div className="w-full max-w-md rounded-3xl bg-[#FFFDF8] border border-[#E6E2D6] shadow-2xl p-6 space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-2xl bg-[#E5EEE3] border border-[#C6D2BF] text-[#243825] flex items-center justify-center shrink-0">
-                    <KeyRound className="w-5 h-5" />
+            <div className="w-full max-w-md rounded-3xl overflow-hidden bg-[#FFFDF8] dark:bg-[#111d17] border border-[#E6E2D6] dark:border-[#273e2d] shadow-[0_24px_60px_-16px_rgba(12,24,14,0.55)] animate-modal-pop">
+              {/* Header Velvety Moss selaras dengan hero Saung Kebun */}
+              <div className="bg-[linear-gradient(135deg,var(--theme-accent)_0%,var(--theme-cta-moss)_58%,var(--theme-accent-2)_100%)] text-[#FFFDF8] px-5 sm:px-6 pt-5 pb-5 border-b border-white/12">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-11 h-11 rounded-2xl bg-white/14 border border-white/22 text-[#E5EEE3] flex items-center justify-center shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]">
+                      <KeyRound className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2
+                        id="public-activation-modal-title"
+                        className="font-serif-brand text-lg font-bold text-[#FFFDF8] tracking-tight leading-snug"
+                      >
+                        Aktivasi Key Aplikasi
+                      </h2>
+                      <p className="text-xs text-[#D5E6D1] mt-1 leading-relaxed">
+                        Perpanjang masa aktif dengan Key Berjangka atau buka permanen dengan Key Pro
+                        (Aktif Selamanya).
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h2
-                      id="public-activation-modal-title"
-                      className="text-base font-bold text-[#1B271B]"
-                    >
-                      Aktivasi Key Aplikasi
-                    </h2>
-                    <p className="text-xs text-[#4A554A] mt-0.5 leading-relaxed">
-                      Masukkan Key Berjangka untuk memperpanjang masa aktif atau Key Pro (Aktif
-                      Selamanya) dari pembuat aplikasi.
-                    </p>
-                  </div>
+                  <button
+                    type="button"
+                    disabled={activatingPublicKey}
+                    onClick={() => setShowActivationModal(false)}
+                    aria-label="Tutup modal aktivasi key"
+                    className="w-9 h-9 rounded-full bg-white/12 hover:bg-white/20 text-[#FFFDF8] flex items-center justify-center transition cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowActivationModal(false)}
-                  aria-label="Tutup modal aktivasi key"
-                  className="p-1.5 rounded-xl text-[#6E786D] hover:text-[#1B271B] hover:bg-[#F6F3EA] transition cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+
+                {trialCountdown && (
+                  <div className="mt-3.5 pt-3 border-t border-white/12 flex items-center gap-2 text-[11px] font-medium text-[#CBE0C6] tabular-nums">
+                    <Clock className="w-3.5 h-3.5 text-[#E5EEE3] shrink-0" />
+                    <span>{isTimedLicenseActive ? 'Status saat ini: Lisensi Berjangka' : 'Status saat ini: Versi Trial'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[#FFFDF8] font-semibold">{trialCountdown}</span>
+                  </div>
+                )}
               </div>
 
-              <form onSubmit={handlePublicKeyActivation} className="space-y-3">
+              {/* Form Input Key */}
+              <form onSubmit={handlePublicKeyActivation} className="p-5 sm:p-6 space-y-4">
                 <div className="space-y-1.5">
                   <label
                     htmlFor="modal-public-activation-key"
-                    className="block text-xs font-bold text-[#243825]"
+                    className="block text-xs font-bold text-[#243825] dark:text-[#CBE0C6]"
                   >
-                    Kode Key Aktivasi (SK-XXXX-XXXX-XXXX)
+                    Kode Key Aktivasi dari Developer
                   </label>
                   <div className="relative">
                     <input
@@ -868,42 +918,46 @@ export function LicenseKeyGuard({
                         setPublicKeyInput(e.target.value);
                         if (publicKeyError) setPublicKeyError(null);
                       }}
-                      placeholder="Masukkan key dari developer aplikasi"
-                      className="w-full min-h-[44px] pl-3.5 pr-11 rounded-xl border border-[#D9D4C5] bg-[#FFFDF8] font-mono text-sm text-[#1B271B] placeholder:text-[#8E978D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B3F29]"
+                      placeholder="SK-XXXX-XXXX-XXXX"
+                      className="w-full min-h-[46px] pl-3.5 pr-11 rounded-2xl border border-[#D9D4C5] dark:border-[#2f4632] bg-[#F8F6EF] dark:bg-[#0f1b15] font-mono text-sm tracking-wider text-[#1B271B] dark:text-[#f2f5f0] placeholder:text-[#8E978D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B3F29] focus:bg-[#FFFDF8]"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPublicKey((prev) => !prev)}
                       aria-label={showPublicKey ? 'Sembunyikan key' : 'Tampilkan key'}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#6E786D] hover:text-[#1B271B] hover:bg-[#EAE5D9]/70 transition cursor-pointer"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-xl text-[#6E786D] hover:text-[#1B271B] hover:bg-[#EAE5D9]/80 flex items-center justify-center transition cursor-pointer"
                     >
                       {showPublicKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
+                  <p className="text-[11px] text-[#6E786D] dark:text-[#93a392] leading-relaxed">
+                    Berlaku untuk seluruh portal Admin, Warga, dan Keamanan secara real-time.
+                  </p>
                 </div>
 
                 {publicKeyError && (
                   <div
                     role="alert"
-                    className="rounded-xl bg-[#C87058]/14 border border-[#E2A898] px-3 py-2 text-xs font-medium text-[#7A311E] flex items-start gap-2"
+                    className="rounded-2xl bg-[#C87058]/14 border border-[#E2A898] px-3.5 py-2.5 text-xs font-medium text-[#7A311E] dark:text-[#fca5a5] flex items-start gap-2"
                   >
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>{publicKeyError}</span>
                   </div>
                 )}
 
-                <div className="flex items-center justify-end gap-2 pt-1">
+                <div className="flex items-center justify-end gap-2.5 pt-1">
                   <button
                     type="button"
+                    disabled={activatingPublicKey}
                     onClick={() => setShowActivationModal(false)}
-                    className="min-h-[42px] px-4 rounded-xl border border-[#D9D4C5] bg-[#F6F3EA] hover:bg-[#EFE9DA] text-[#4A554A] text-xs font-bold transition cursor-pointer"
+                    className="min-h-[44px] px-4 rounded-2xl border border-[#D9D4C5] dark:border-[#2f4632] bg-[#F6F3EA] dark:bg-[#182920] hover:bg-[#EFE9DA] text-[#4A554A] dark:text-[#cbd5c9] text-xs font-bold transition cursor-pointer"
                   >
                     Batal
                   </button>
                   <button
                     type="submit"
                     disabled={activatingPublicKey}
-                    className="min-h-[42px] px-4 rounded-xl bg-[#2B3F29] hover:bg-[#243825] disabled:opacity-60 text-[#FFFDF8] text-xs font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                    className="flex-1 sm:flex-none min-h-[44px] px-5 rounded-2xl bg-[linear-gradient(180deg,#384E35_0%,#2B3F29_55%,#243825_100%)] hover:brightness-105 active:scale-[0.99] disabled:opacity-60 text-[#FFFDF8] text-xs sm:text-sm font-bold shadow-[0_10px_20px_-8px_rgba(27,42,26,0.5)] border border-white/15 inline-flex items-center justify-center gap-2 transition cursor-pointer"
                   >
                     {activatingPublicKey ? (
                       <>
