@@ -217,24 +217,42 @@ export function BrandLogo({
   const sizeClass = showWordmark ? SIZE_CLASSES[size] : ICON_ONLY_SIZE_CLASSES[size];
 
   const [failed, setFailed] = useState(false);
-  const tapStateRef = useRef<{ count: number; lastTapAt: number }>({ count: 0, lastTapAt: 0 });
+  const tapCountRef = useRef<number>(0);
+  const tapResetTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setFailed(false);
   }, [customSrc]);
 
+  useEffect(() => {
+    return () => {
+      if (tapResetTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(tapResetTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleLogoTap = (event: React.MouseEvent<Element>) => {
     if (!enableDeveloperTap || typeof window === 'undefined') return;
-    const now = Date.now();
-    const prev = tapStateRef.current;
-    const nextCount = now - prev.lastTapAt > 1800 ? 1 : prev.count + 1;
+
+    if (tapResetTimerRef.current !== null) {
+      window.clearTimeout(tapResetTimerRef.current);
+      tapResetTimerRef.current = null;
+    }
+
+    const nextCount = tapCountRef.current + 1;
     if (nextCount >= 5) {
-      tapStateRef.current = { count: 0, lastTapAt: 0 };
+      tapCountRef.current = 0;
       event.stopPropagation();
       window.dispatchEvent(new CustomEvent(DEVELOPER_PANEL_EVENT));
       return;
     }
-    tapStateRef.current = { count: nextCount, lastTapAt: now };
+
+    tapCountRef.current = nextCount;
+    tapResetTimerRef.current = window.setTimeout(() => {
+      tapCountRef.current = 0;
+      tapResetTimerRef.current = null;
+    }, 2000);
   };
 
   const contrastFilter = isCream

@@ -2,7 +2,7 @@
 -- Migration v24: Status Kendali Aplikasi Jarak Jauh (Developer Master Control)
 -- ============================================================================
 -- Menyimpan status operasional aplikasi (aktif / dinonaktifkan jarak jauh oleh
--- pembuat sistem) serta pesan pemberitahuan untuk pengguna.
+-- pembuat sistem) serta pesan penguncian (lock_message) untuk pengguna.
 -- ============================================================================
 
 create table if not exists public.app_remote_control (
@@ -18,9 +18,23 @@ on conflict (id) do nothing;
 
 alter table public.app_remote_control enable row level security;
 
--- Tidak ada akses tulis langsung dari anon/authenticated.
--- Pembacaan publik berjalan melalui fungsi RPC read-only di bawah ini,
--- sedangkan pembaruan dilakukan oleh server API setelah verifikasi DEVELOPER_MASTER_KEY.
+-- Izinkan pembacaan publik (tanpa data rahasia/PII) agar perubahan sakelar
+-- aktif/nonaktif & lock_message dapat diterima secara real-time di seluruh perangkat.
+-- Penulisan tetap diblokir untuk anon/authenticated dan hanya dilakukan oleh server.
+drop policy if exists "Allow public read remote app status" on public.app_remote_control;
+create policy "Allow public read remote app status"
+  on public.app_remote_control
+  for select
+  to anon, authenticated
+  using (true);
+
+do $$
+begin
+  alter publication supabase_realtime add table public.app_remote_control;
+exception
+  when duplicate_object then null;
+  when others then null;
+end $$;
 
 create or replace function public.get_remote_app_status()
 returns jsonb
@@ -41,6 +55,7 @@ begin
     return jsonb_build_object(
       'appEnabled', true,
       'disabledMessage', null,
+      'lockMessage', null,
       'updatedAt', null
     );
   end if;
@@ -48,6 +63,7 @@ begin
   return jsonb_build_object(
     'appEnabled', coalesce(v_row.app_enabled, true),
     'disabledMessage', v_row.disabled_message,
+    'lockMessage', v_row.disabled_message,
     'updatedAt', v_row.updated_at
   );
 end;

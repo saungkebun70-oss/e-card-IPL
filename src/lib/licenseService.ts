@@ -37,6 +37,18 @@ export interface LicenseActivationResult {
   error?: string;
 }
 
+export interface DeveloperLicenseRecord {
+  licenseKeyHash: string;
+  licenseKeyMasked: string;
+  holderName: string;
+  status: 'active' | 'revoked' | 'expired';
+  deviceLabel?: string | null;
+  activatedAt: string;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DeveloperControlSnapshot {
   developerKeyConfigured: boolean;
   remoteAppEnabled: boolean;
@@ -45,6 +57,7 @@ export interface DeveloperControlSnapshot {
   edition: 'pro' | 'trial';
   activeLicense: Omit<ActiveLicenseRecord, 'source'> | null;
   totalLicenses?: number;
+  licenses: DeveloperLicenseRecord[];
 }
 
 function safeReadStorage(key: string): string | null {
@@ -395,20 +408,7 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
       };
     }
 
-    if (stored && remote.matchedStatus === 'none' && !remote.bootstrapAvailable) {
-      return {
-        unlocked: true,
-        license: stored,
-        source: 'localStorage',
-        bootstrapAvailable: false,
-        developerKeyConfigured: remote.developerKeyConfigured,
-        remoteAppEnabled: remote.remoteAppEnabled,
-        remoteDisabledMessage: remote.remoteDisabledMessage,
-        remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
-      };
-    }
-
-    if (stored && remote.matchedStatus === 'not_found') {
+    if (stored && (remote.matchedStatus === 'not_found' || remote.matchedStatus === 'none')) {
       clearStoredLicense();
     }
 
@@ -675,6 +675,7 @@ export async function authenticateDeveloperMasterKey(masterKey: string): Promise
       edition?: 'pro' | 'trial';
       activeLicense?: Omit<ActiveLicenseRecord, 'source'> | null;
       totalLicenses?: number;
+      licenses?: DeveloperLicenseRecord[];
       error?: string;
     };
 
@@ -698,6 +699,7 @@ export async function authenticateDeveloperMasterKey(masterKey: string): Promise
         edition: payload.edition === 'pro' ? 'pro' : 'trial',
         activeLicense: payload.activeLicense ?? null,
         totalLicenses: payload.totalLicenses,
+        licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
       },
     };
   } catch {
@@ -747,6 +749,7 @@ export async function fetchDeveloperControlStatus(devToken: string): Promise<{
         edition: payload.edition === 'pro' ? 'pro' : 'trial',
         activeLicense: payload.activeLicense ?? null,
         totalLicenses: payload.totalLicenses,
+        licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
       },
     };
   } catch {
@@ -756,8 +759,8 @@ export async function fetchDeveloperControlStatus(devToken: string): Promise<{
 
 export async function setRemoteAppEnabled(
   devToken: string,
-  enabled: boolean,
-  disabledMessage?: string
+  enabled?: boolean,
+  lockMessage?: string
 ): Promise<{
   ok: boolean;
   remoteAppEnabled?: boolean;
@@ -776,8 +779,8 @@ export async function setRemoteAppEnabled(
       },
       body: JSON.stringify({
         action: 'dev_set_app_enabled',
-        enabled,
-        disabledMessage: disabledMessage?.trim() || undefined,
+        ...(typeof enabled === 'boolean' ? { enabled } : {}),
+        lock_message: lockMessage?.trim() || undefined,
       }),
       signal: controller.signal,
     });
@@ -796,7 +799,11 @@ export async function setRemoteAppEnabled(
     }
 
     const nextEnabled =
-      typeof payload.remoteAppEnabled === 'boolean' ? payload.remoteAppEnabled : enabled;
+      typeof payload.remoteAppEnabled === 'boolean'
+        ? payload.remoteAppEnabled
+        : typeof enabled === 'boolean'
+          ? enabled
+          : true;
     const nextMsg = payload.remoteDisabledMessage ?? null;
     const nextUpdated = payload.remoteControlUpdatedAt ?? new Date().toISOString();
 
@@ -805,6 +812,7 @@ export async function setRemoteAppEnabled(
       disabledMessage: nextMsg,
       updatedAt: nextUpdated,
     });
+    notifyRemoteControlBroadcast();
 
     return {
       ok: true,
@@ -817,6 +825,112 @@ export async function setRemoteAppEnabled(
   }
 }
 
+export async function createDeveloperLicenseKey(
+  devToken: string,
+  holderName?: string,
+  customKey?: string
+): Promise<{
+  ok: boolean;
+  generatedKey?: string;
+  licenses?: DeveloperLicenseRecord[];
+  error?: string;
+}> {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    const res = await fetch('/api/license', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${devToken}`,
+      },
+      body: JSON.stringify({
+        action: 'dev_create_key',
+        holderName: holderName?.trim() || undefined,
+        licenseKey: customKey?.trim() || undefined,
+      }),
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      generatedKey?: string;
+      licenses?: DeveloperLicenseRecord[];
+      error?: string;
+    };
+
+    if (!res.ok || !payload.ok || !payload.generatedKey) {
+      return { ok: false, error: payload.error || 'Gagal membuat license key baru.' };
+    }
+
+    notifyRemoteControlBroadcast();
+    return {
+      ok: true,
+      generatedKey: payload.generatedKey,
+      licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
+    };
+  } catch {
+    return { ok: false, error: 'Gagal menghubungi server untuk membuat license key.' };
+  }
+}
+
+export async function deleteDeveloperLicenseKey(
+  devToken: string,
+  keyHash: string
+): Promise<{
+  ok: boolean;
+  edition?: 'pro' | 'trial';
+  activeLicense?: Omit<ActiveLicenseRecord, 'source'> | null;
+  licenses?: DeveloperLicenseRecord[];
+  error?: string;
+}> {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    const res = await fetch('/api/license', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${devToken}`,
+      },
+      body: JSON.stringify({
+        action: 'dev_delete_key',
+        keyHash,
+      }),
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      edition?: 'pro' | 'trial';
+      activeLicense?: Omit<ActiveLicenseRecord, 'source'> | null;
+      licenses?: DeveloperLicenseRecord[];
+      error?: string;
+    };
+
+    if (!res.ok || !payload.ok) {
+      return { ok: false, error: payload.error || 'Gagal menghapus license key.' };
+    }
+
+    const stored = readStoredLicense();
+    if (stored && stored.keyHash.toLowerCase() === keyHash.toLowerCase()) {
+      clearStoredLicense();
+    }
+    notifyRemoteControlBroadcast();
+
+    return {
+      ok: true,
+      edition: payload.edition === 'pro' ? 'pro' : 'trial',
+      activeLicense: payload.activeLicense ?? null,
+      licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
+    };
+  } catch {
+    return { ok: false, error: 'Gagal menghubungi server untuk menghapus license key.' };
+  }
+}
+
 export async function setDeveloperEdition(
   devToken: string,
   edition: 'pro' | 'trial',
@@ -825,6 +939,7 @@ export async function setDeveloperEdition(
   ok: boolean;
   edition?: 'pro' | 'trial';
   activeLicense?: ActiveLicenseRecord | null;
+  licenses?: DeveloperLicenseRecord[];
   error?: string;
 }> {
   try {
@@ -849,12 +964,15 @@ export async function setDeveloperEdition(
       ok?: boolean;
       edition?: 'pro' | 'trial';
       activeLicense?: Omit<ActiveLicenseRecord, 'source'> | null;
+      licenses?: DeveloperLicenseRecord[];
       error?: string;
     };
 
     if (!res.ok || !payload.ok) {
       return { ok: false, error: payload.error || 'Gagal mengubah edisi aplikasi.' };
     }
+
+    notifyRemoteControlBroadcast();
 
     if (payload.edition === 'pro' && payload.activeLicense) {
       const saved: ActiveLicenseRecord = {
@@ -863,12 +981,72 @@ export async function setDeveloperEdition(
         source: 'database',
       };
       saveStoredLicense(saved);
-      return { ok: true, edition: 'pro', activeLicense: saved };
+      return {
+        ok: true,
+        edition: 'pro',
+        activeLicense: saved,
+        licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
+      };
     }
 
     clearStoredLicense();
-    return { ok: true, edition: 'trial', activeLicense: null };
+    return {
+      ok: true,
+      edition: 'trial',
+      activeLicense: null,
+      licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
+    };
   } catch {
     return { ok: false, error: 'Gagal menghubungi server untuk mengubah edisi aplikasi.' };
   }
+}
+
+function notifyRemoteControlBroadcast(): void {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+  try {
+    const ch = new BroadcastChannel('saungkebun-remote-control');
+    ch.postMessage({ type: 'refresh', at: Date.now() });
+    ch.close();
+  } catch {
+    // Abaikan jika BroadcastChannel tidak didukung
+  }
+}
+
+export function subscribeRemoteAppControlRealtime(onChange: () => void): () => void {
+  const cleanups: Array<() => void> = [];
+
+  if (typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined') {
+    try {
+      const ch = new BroadcastChannel('saungkebun-remote-control');
+      ch.onmessage = () => onChange();
+      cleanups.push(() => ch.close());
+    } catch {
+      // Abaikan
+    }
+  }
+
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseProbeClient({ role: 'anon' });
+    if (supabase) {
+      try {
+        const channel = supabase
+          .channel(`remote-app-control-${Math.random().toString(36).slice(2, 8)}`)
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'app_remote_control' },
+            () => onChange()
+          )
+          .subscribe();
+        cleanups.push(() => {
+          void supabase.removeChannel(channel);
+        });
+      } catch {
+        // Abaikan bila realtime belum aktif
+      }
+    }
+  }
+
+  return () => {
+    for (const fn of cleanups) fn();
+  };
 }

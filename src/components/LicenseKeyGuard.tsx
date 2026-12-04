@@ -23,6 +23,7 @@ import {
   readStoredRemoteControl,
   registerInitialLicenseKey,
   REMOTE_CONTROL_STORAGE_KEY,
+  subscribeRemoteAppControlRealtime,
   verifyAndActivateLicense,
   type ActiveLicenseRecord,
   type LicenseActivationResult,
@@ -177,7 +178,7 @@ export function LicenseKeyGuard({
     return () => window.removeEventListener(DEVELOPER_PANEL_EVENT, handleOpenDeveloperPanel);
   }, []);
 
-  // Sinkronkan status remote & lisensi saat fokus/tab aktif kembali atau setiap 30 detik
+  // Sinkronkan status remote & lisensi secara real-time, saat fokus kembali, dan polling berkala
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const syncRemoteStatus = () => {
@@ -185,10 +186,14 @@ export function LicenseKeyGuard({
         void runVerificationCheck(false);
       }
     };
-    const timer = window.setInterval(syncRemoteStatus, 30000);
+    const unsubscribeRealtime = subscribeRemoteAppControlRealtime(() => {
+      void runVerificationCheck(false);
+    });
+    const timer = window.setInterval(syncRemoteStatus, 15000);
     window.addEventListener('focus', syncRemoteStatus);
     document.addEventListener('visibilitychange', syncRemoteStatus);
     return () => {
+      unsubscribeRealtime();
       window.clearInterval(timer);
       window.removeEventListener('focus', syncRemoteStatus);
       document.removeEventListener('visibilitychange', syncRemoteStatus);

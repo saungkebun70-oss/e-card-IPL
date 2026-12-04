@@ -629,6 +629,77 @@ async function persistLicenseToDatabaseAndStore(record: StoredServerLicense): Pr
   }
 }
 
+function generateFormattedLicenseKey(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const makeChunk = () =>
+    Array.from({ length: 4 }, () => alphabet[crypto.randomInt(0, alphabet.length)]).join('');
+  return `SK-${makeChunk()}-${makeChunk()}-${makeChunk()}`;
+}
+
+async function inspectAllLicensesForDeveloper(): Promise<StoredServerLicense[]> {
+  const merged = new Map<string, StoredServerLicense>();
+  for (const item of readServerLicenseStore()) {
+    merged.set(item.licenseKeyHash.toLowerCase(), item);
+  }
+
+  const supabaseCfg = getSupabaseServerConfig();
+  if (supabaseCfg && supabaseCfg.isServiceRole) {
+    const tableRes = await callSupabaseRest(
+      supabaseCfg,
+      'app_licenses?select=license_key_hash,license_key_masked,holder_name,status,device_label,activated_at,expires_at,created_at,updated_at&order=created_at.desc&limit=100',
+      { method: 'GET' }
+    );
+    if (tableRes.ok && Array.isArray(tableRes.data)) {
+      for (const row of tableRes.data as Array<{
+        license_key_hash: string;
+        license_key_masked: string;
+        holder_name: string;
+        status: 'active' | 'revoked' | 'expired';
+        device_label: string | null;
+        activated_at: string | null;
+        expires_at: string | null;
+        created_at: string;
+        updated_at: string;
+      }>) {
+        if (!row?.license_key_hash) continue;
+        const cleanHash = row.license_key_hash.toLowerCase();
+        merged.set(cleanHash, {
+          licenseKeyHash: cleanHash,
+          licenseKeyMasked: row.license_key_masked,
+          holderName: row.holder_name || 'Perumahan Saung Kebun',
+          status: row.status,
+          deviceLabel: row.device_label || null,
+          activatedAt: row.activated_at || row.created_at,
+          expiresAt: row.expires_at,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+        });
+      }
+    }
+  }
+
+  return Array.from(merged.values()).sort((a, b) =>
+    (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt)
+  );
+}
+
+async function deleteLicenseFromDatabaseAndStore(targetHash: string): Promise<void> {
+  const cleanHash = targetHash.trim().toLowerCase();
+  const remaining = readServerLicenseStore().filter(
+    (item) => !timingSafeHexEqual(item.licenseKeyHash, cleanHash)
+  );
+  writeServerLicenseStore(remaining);
+
+  const supabaseCfg = getSupabaseServerConfig();
+  if (supabaseCfg && supabaseCfg.isServiceRole && /^[0-9a-f]{64}$/.test(cleanHash)) {
+    await callSupabaseRest(
+      supabaseCfg,
+      `app_licenses?license_key_hash=eq.${encodeURIComponent(cleanHash)}`,
+      { method: 'DELETE' }
+    );
+  }
+}
+
 async function inspectRemoteAppControl(): Promise<RemoteAppControlState> {
   const localControl = readServerRemoteControlStore();
   const supabaseCfg = getSupabaseServerConfig();
@@ -671,9 +742,15 @@ async function persistRemoteAppControl(
   appEnabled: boolean,
   disabledMessage: string | null
 ): Promise<RemoteAppControlState> {
+  const previous = readServerRemoteControlStore();
+  const cleanMsg =
+    typeof disabledMessage === 'string' && disabledMessage.trim()
+      ? disabledMessage.trim().slice(0, 280)
+      : previous.disabledMessage;
+
   const nextState: RemoteAppControlState = {
     appEnabled,
-    disabledMessage: appEnabled ? null : disabledMessage,
+    disabledMessage: cleanMsg || null,
     updatedAt: new Date().toISOString(),
   };
   writeServerRemoteControlStore(nextState);
@@ -822,9 +899,10 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
 
     clearDevAuthFailures(clientKey);
     const sessionToken = issueDeveloperSessionToken();
-    const [dbStatus, remoteControl] = await Promise.all([
+    const [dbStatus, remoteControl, licenses] = await Promise.all([
       inspectDatabaseLicenseStatus(),
       inspectRemoteAppControl(),
+      inspectAllLicensesForDeveloper(),
     ]);
 
     res.status(200).json({
@@ -837,12 +915,13 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       remoteControlUpdatedAt: remoteControl.updatedAt,
       edition: dbStatus.hasActiveDatabaseLicense ? 'pro' : 'trial',
       activeLicense: dbStatus.activeLicense,
-      totalLicenses: dbStatus.totalDatabaseLicenses,
+      totalLicenses: Math.max(dbStatus.totalDatabaseLicenses, licenses.length),
+      licenses,
     });
     return;
   }
 
-  if (action === 'dev_status') {
+  if (action === 'dev_status' || action === 'dev_list_keys') {
     if (!verifyDeveloperBearerToken(req)) {
       res.status(401).json({
         ok: false,
@@ -850,9 +929,10 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       });
       return;
     }
-    const [dbStatus, remoteControl] = await Promise.all([
+    const [dbStatus, remoteControl, licenses] = await Promise.all([
       inspectDatabaseLicenseStatus(),
       inspectRemoteAppControl(),
+      inspectAllLicensesForDeveloper(),
     ]);
     res.status(200).json({
       ok: true,
@@ -862,7 +942,8 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       remoteControlUpdatedAt: remoteControl.updatedAt,
       edition: dbStatus.hasActiveDatabaseLicense ? 'pro' : 'trial',
       activeLicense: dbStatus.activeLicense,
-      totalLicenses: dbStatus.totalDatabaseLicenses,
+      totalLicenses: Math.max(dbStatus.totalDatabaseLicenses, licenses.length),
+      licenses,
     });
     return;
   }
@@ -875,21 +956,112 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       });
       return;
     }
-    if (typeof body.enabled !== 'boolean') {
-      res.status(400).json({ ok: false, error: 'Parameter status aplikasi wajib berupa boolean.' });
-      return;
-    }
-    const message =
-      typeof body.disabledMessage === 'string' && body.disabledMessage.trim()
-        ? body.disabledMessage.trim().slice(0, 280)
-        : null;
+    const currentControl = await inspectRemoteAppControl();
+    const nextEnabled =
+      typeof body.enabled === 'boolean' ? body.enabled : currentControl.appEnabled;
 
-    const updated = await persistRemoteAppControl(body.enabled, message);
+    const rawMsg =
+      typeof body.lock_message === 'string'
+        ? body.lock_message
+        : typeof body.lockMessage === 'string'
+          ? body.lockMessage
+          : typeof body.disabledMessage === 'string'
+            ? body.disabledMessage
+            : currentControl.disabledMessage || '';
+    const message = rawMsg.trim() ? rawMsg.trim().slice(0, 280) : null;
+
+    const updated = await persistRemoteAppControl(nextEnabled, message);
     res.status(200).json({
       ok: true,
       remoteAppEnabled: updated.appEnabled,
       remoteDisabledMessage: updated.disabledMessage,
       remoteControlUpdatedAt: updated.updatedAt,
+    });
+    return;
+  }
+
+  if (action === 'dev_create_key') {
+    if (!verifyDeveloperBearerToken(req)) {
+      res.status(401).json({
+        ok: false,
+        error: 'Sesi panel kendali pembuat tidak valid atau telah berakhir.',
+      });
+      return;
+    }
+
+    const customRaw = typeof body.licenseKey === 'string' ? body.licenseKey : '';
+    const generatedKey = customRaw.trim()
+      ? normalizeLicenseKey(customRaw)
+      : generateFormattedLicenseKey();
+
+    if (generatedKey.length < 6 || generatedKey.length > 128) {
+      res.status(400).json({
+        ok: false,
+        error: 'Format license key minimal 6 karakter dan maksimal 128 karakter.',
+      });
+      return;
+    }
+
+    const customHolder =
+      typeof body.holderName === 'string' && body.holderName.trim()
+        ? body.holderName.trim().slice(0, 100)
+        : 'Perumahan Saung Kebun';
+
+    const nowIso = new Date().toISOString();
+    const record: StoredServerLicense = {
+      licenseKeyHash: sha256Hex(generatedKey),
+      licenseKeyMasked: maskLicenseKey(generatedKey),
+      holderName: customHolder,
+      status: 'active',
+      deviceLabel: 'Dibuat dari Panel Pembuat',
+      activatedAt: nowIso,
+      expiresAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await persistLicenseToDatabaseAndStore(record);
+    const licenses = await inspectAllLicensesForDeveloper();
+
+    res.status(201).json({
+      ok: true,
+      generatedKey,
+      license: toPublicLicense(record),
+      licenses,
+    });
+    return;
+  }
+
+  if (action === 'dev_delete_key') {
+    if (!verifyDeveloperBearerToken(req)) {
+      res.status(401).json({
+        ok: false,
+        error: 'Sesi panel kendali pembuat tidak valid atau telah berakhir.',
+      });
+      return;
+    }
+
+    const targetHash =
+      typeof body.keyHash === 'string' ? body.keyHash.trim().toLowerCase() : '';
+    if (!/^[0-9a-f]{64}$/.test(targetHash)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Parameter keyHash lisensi tidak valid.',
+      });
+      return;
+    }
+
+    await deleteLicenseFromDatabaseAndStore(targetHash);
+    const [dbStatus, licenses] = await Promise.all([
+      inspectDatabaseLicenseStatus(),
+      inspectAllLicensesForDeveloper(),
+    ]);
+
+    res.status(200).json({
+      ok: true,
+      edition: dbStatus.hasActiveDatabaseLicense ? 'pro' : 'trial',
+      activeLicense: dbStatus.activeLicense,
+      licenses,
     });
     return;
   }
@@ -935,10 +1107,12 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
         updatedAt: nowIso,
       };
       await persistLicenseToDatabaseAndStore(record);
+      const licenses = await inspectAllLicensesForDeveloper();
       res.status(200).json({
         ok: true,
         edition: 'pro',
         activeLicense: toPublicLicense(record),
+        licenses,
       });
       return;
     }
@@ -955,10 +1129,12 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
         }),
       });
     }
+    const licenses = await inspectAllLicensesForDeveloper();
     res.status(200).json({
       ok: true,
       edition: 'trial',
       activeLicense: null,
+      licenses,
     });
     return;
   }
