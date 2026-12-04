@@ -163,18 +163,37 @@ export function LicenseKeyGuard({
 
   // Verifikasi sesi terenkripsi Super Admin di server agar bypass Dev Mode aman & otentik
   const verifySuperAdminBypass = useCallback(async () => {
-    const stored = await loadEncryptedSuperAdminSession();
-    if (!stored) {
-      setSuperAdminVerified(false);
-      return;
-    }
-    const res = await fetchDeveloperControlStatus(stored.token);
-    if (res.ok && res.snapshot) {
-      setSuperAdminVerified(true);
-      setSystemConfig(res.snapshot.systemConfig);
-    } else {
-      clearSuperAdminSession();
-      setSuperAdminVerified(false);
+    let timeoutId: number | null = null;
+    try {
+      const stored = await Promise.race([
+        loadEncryptedSuperAdminSession(),
+        new Promise<null>((resolve) => {
+          timeoutId = window.setTimeout(() => resolve(null), 7000);
+        }),
+      ]);
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (!stored) {
+        setSuperAdminVerified(false);
+        return;
+      }
+
+      const res = await fetchDeveloperControlStatus(stored.token, 7000);
+      if (res.ok && res.snapshot) {
+        setSuperAdminVerified(true);
+        setSystemConfig(res.snapshot.systemConfig);
+      } else if (res.unauthorized) {
+        clearSuperAdminSession({ silent: true });
+        setSuperAdminVerified(false);
+      }
+    } catch {
+      // Pertahankan state sebelumnya bila hanya terjadi gangguan jaringan sementara
+    } finally {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+      }
     }
   }, []);
 
@@ -419,13 +438,21 @@ export function LicenseKeyGuard({
     }
   };
 
-  // 1. Rute Terisolasi Super Admin (/superadmin-console atau ?mode=superadmin)
+  const handleSuperAdminConfigUpdated = useCallback(() => {
+    void runVerificationCheck(false);
+  }, [runVerificationCheck]);
+
+  const handleNavigateOutOfSuperAdmin = useCallback((options?: { replace?: boolean }) => {
+    navigateOutOfSuperAdminConsole('/', { replace: options?.replace ?? true });
+  }, []);
+
+  // 1. Rute Terisolasi Super Admin (/superadmin, /superadmin-console, atau ?mode=superadmin)
   if (isSuperAdminRoute) {
     return (
       <LicenseContext.Provider value={contextValue}>
         <SuperAdminConsolePage
-          onSystemConfigUpdated={() => void runVerificationCheck(false)}
-          onNavigateToApp={() => navigateOutOfSuperAdminConsole('/')}
+          onSystemConfigUpdated={handleSuperAdminConfigUpdated}
+          onNavigateToApp={handleNavigateOutOfSuperAdmin}
         />
       </LicenseContext.Provider>
     );

@@ -906,14 +906,24 @@ export async function authenticateDeveloperMasterKey(masterKey: string): Promise
   }
 }
 
-export async function fetchDeveloperControlStatus(devToken: string): Promise<{
+export async function fetchDeveloperControlStatus(
+  devToken: string,
+  timeoutMs = 7000
+): Promise<{
   ok: boolean;
   snapshot?: DeveloperControlSnapshot;
+  unauthorized?: boolean;
+  timedOut?: boolean;
   error?: string;
 }> {
+  const controller = new AbortController();
+  let didTimeout = false;
+  const timer = window.setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, timeoutMs);
+
   try {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 8000);
     const res = await fetch('/api/license', {
       method: 'POST',
       headers: {
@@ -923,7 +933,6 @@ export async function fetchDeveloperControlStatus(devToken: string): Promise<{
       body: JSON.stringify({ action: 'dev_status' }),
       signal: controller.signal,
     });
-    window.clearTimeout(timer);
 
     const payload = (await res.json().catch(() => ({}))) as Partial<DeveloperControlSnapshot> & {
       ok?: boolean;
@@ -931,7 +940,16 @@ export async function fetchDeveloperControlStatus(devToken: string): Promise<{
     };
 
     if (!res.ok || !payload.ok) {
-      return { ok: false, error: payload.error || 'Sesi Super Admin tidak valid atau telah berakhir.' };
+      const unauthorized = res.status === 401 || res.status === 403;
+      return {
+        ok: false,
+        unauthorized,
+        error:
+          payload.error ||
+          (unauthorized
+            ? 'Sesi Super Admin tidak valid atau telah berakhir.'
+            : 'Gagal memverifikasi status konsol Super Admin di server.'),
+      };
     }
 
     const systemConfig = payload.systemConfig
@@ -954,8 +972,17 @@ export async function fetchDeveloperControlStatus(devToken: string): Promise<{
         licenses: Array.isArray(payload.licenses) ? payload.licenses : [],
       },
     };
-  } catch {
-    return { ok: false, error: 'Koneksi ke server gagal.' };
+  } catch (err) {
+    const isAbort = didTimeout || (err instanceof DOMException && err.name === 'AbortError');
+    return {
+      ok: false,
+      timedOut: isAbort,
+      error: isAbort
+        ? 'Waktu verifikasi sesi habis (timeout). Periksa koneksi atau coba lagi.'
+        : 'Koneksi ke server gagal saat memverifikasi sesi Super Admin.',
+    };
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 

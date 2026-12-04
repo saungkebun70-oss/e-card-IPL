@@ -163,15 +163,22 @@ export async function loadEncryptedSuperAdminSession(): Promise<DecryptedSuperAd
   }
 }
 
-export function clearSuperAdminSession(): void {
+export function clearSuperAdminSession(options?: { silent?: boolean }): void {
   if (typeof window === 'undefined') return;
+  let hadSession = false;
   try {
+    hadSession = Boolean(
+      window.sessionStorage.getItem(SESSION_STORAGE_KEY) ||
+        window.sessionStorage.getItem(SESSION_KEY_MATERIAL_KEY)
+    );
     window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
     window.sessionStorage.removeItem(SESSION_KEY_MATERIAL_KEY);
   } catch {
     // Abaikan jika sessionStorage dibatasi
   }
-  notifySuperAdminSessionChange();
+  if (hadSession && !options?.silent) {
+    notifySuperAdminSessionChange();
+  }
 }
 
 const SUPERADMIN_PATHS = [SUPERADMIN_PRIMARY_PATH, SUPERADMIN_CONSOLE_PATH] as const;
@@ -210,7 +217,7 @@ export function isSuperAdminConsoleRoute(): boolean {
   return false;
 }
 
-export function navigateToSuperAdminConsole(): void {
+export function navigateToSuperAdminConsole(options?: { replace?: boolean }): void {
   if (typeof window === 'undefined') return;
   try {
     const normalizedPath = (window.location.pathname || '/').replace(/\/+$/, '').toLowerCase() || '/';
@@ -219,7 +226,11 @@ export function navigateToSuperAdminConsole(): void {
         ? SUPERADMIN_CONSOLE_PATH
         : SUPERADMIN_PRIMARY_PATH;
     if (window.location.pathname !== targetUrl || window.location.search.includes('mode=')) {
-      window.history.pushState({}, '', targetUrl);
+      if (options?.replace) {
+        window.history.replaceState({}, '', targetUrl);
+      } else {
+        window.history.pushState({}, '', targetUrl);
+      }
     }
   } catch {
     // Abaikan jika history API dibatasi
@@ -227,11 +238,18 @@ export function navigateToSuperAdminConsole(): void {
   window.dispatchEvent(new CustomEvent(SUPERADMIN_ROUTE_EVENT));
 }
 
-export function navigateOutOfSuperAdminConsole(targetPath = '/'): void {
+export function navigateOutOfSuperAdminConsole(
+  targetPath = '/',
+  options?: { replace?: boolean }
+): void {
   if (typeof window === 'undefined') return;
   try {
     const cleanTarget = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
-    window.history.pushState({}, '', cleanTarget);
+    if (options?.replace) {
+      window.history.replaceState({}, '', cleanTarget);
+    } else {
+      window.history.pushState({}, '', cleanTarget);
+    }
   } catch {
     // Abaikan jika history API dibatasi
   }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -47,9 +47,11 @@ import {
   saveEncryptedSuperAdminSession,
 } from '../lib/superAdminSession';
 
+const VERIFY_SESSION_TIMEOUT_MS = 7000;
+
 interface SuperAdminConsolePageProps {
   onSystemConfigUpdated: () => void;
-  onNavigateToApp: () => void;
+  onNavigateToApp: (options?: { replace?: boolean }) => void;
 }
 
 function toDatetimeLocalValue(iso: string | null): string {
@@ -81,9 +83,23 @@ export function SuperAdminConsolePage({
   onSystemConfigUpdated,
   onNavigateToApp,
 }: SuperAdminConsolePageProps) {
-  const [initializing, setInitializing] = useState(true);
+  const [isVerifying, setIsVerifying] = useState(true);
+  const [verificationError, setVerificationError] = useState<string | null>(null);
   const [devToken, setDevToken] = useState<string | null>(null);
   const [sessionExpiresAt, setSessionExpiresAt] = useState<string | null>(null);
+
+  // Ref stabil agar callback parent tidak pernah memicu ulang effect verifikasi sesi
+  const onSystemConfigUpdatedRef = useRef(onSystemConfigUpdated);
+  onSystemConfigUpdatedRef.current = onSystemConfigUpdated;
+  const didRunInitialVerifyRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Form Login Super Admin
   const [masterInput, setMasterInput] = useState('');
@@ -107,7 +123,11 @@ export function SuperAdminConsolePage({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const applySnapshot = useCallback(
-    (cfg: AppSystemConfig, nextLicenses: DeveloperLicenseRecord[]) => {
+    (
+      cfg: AppSystemConfig,
+      nextLicenses: DeveloperLicenseRecord[],
+      options?: { notifyParent?: boolean }
+    ) => {
       setSystemConfig(cfg);
       setLockMessageInput(
         cfg.lock_message ||
@@ -115,58 +135,135 @@ export function SuperAdminConsolePage({
       );
       setTrialExpiryInput(toDatetimeLocalValue(cfg.trial_expires_at));
       setLicenses(nextLicenses);
-      onSystemConfigUpdated();
+      if (options?.notifyParent !== false) {
+        onSystemConfigUpdatedRef.current();
+      }
     },
-    [onSystemConfigUpdated]
+    []
   );
 
-  // Pulihkan & verifikasi sesi terenkripsi dari sessionStorage saat /superadmin-console dibuka
-  useEffect(() => {
-    let active = true;
-    const restoreSession = async () => {
-      setInitializing(true);
-      try {
-        const stored = await loadEncryptedSuperAdminSession();
-        if (!stored) {
-          if (active) setInitializing(false);
-          return;
-        }
-        const statusRes = await fetchDeveloperControlStatus(stored.token);
-        if (!active) return;
-        if (!statusRes.ok || !statusRes.snapshot) {
-          clearSuperAdminSession();
+  // Verifikasi sesi terenkripsi sekali saat mount dengan try/catch/finally + timeout 7 detik
+  const verifyStoredSession = useCallback(async () => {
+    setIsVerifying(true);
+    setVerificationError(null);
+
+    let timeoutTimer: number | null = null;
+    try {
+      const timeoutPromise = new Promise<'__TIMEOUT__'>((resolve) => {
+        timeoutTimer = window.setTimeout(() => resolve('__TIMEOUT__'), VERIFY_SESSION_TIMEOUT_MS);
+      });
+
+      const storedResult = await Promise.race([
+        loadEncryptedSuperAdminSession(),
+        timeoutPromise,
+      ]);
+
+      if (!isMountedRef.current) return;
+
+      if (storedResult === '__TIMEOUT__') {
+        setVerificationError(
+          'Pemeriksaan sesi lokal melewati batas waktu (7 detik). Silakan coba ulang atau masuk kembali.'
+        );
+        return;
+      }
+
+      if (!storedResult) {
+        setDevToken(null);
+        setSessionExpiresAt(null);
+        return;
+      }
+
+      const statusResult = await Promise.race([
+        fetchDeveloperControlStatus(storedResult.token, VERIFY_SESSION_TIMEOUT_MS),
+        timeoutPromise,
+      ]);
+
+      if (!isMountedRef.current) return;
+
+      if (statusResult === '__TIMEOUT__' || statusResult.timedOut) {
+        setVerificationError(
+          'Verifikasi sesi ke server melewati batas waktu (7 detik). Periksa koneksi atau masuk ulang.'
+        );
+        return;
+      }
+
+      if (!statusResult.ok || !statusResult.snapshot) {
+        if (statusResult.unauthorized) {
+          clearSuperAdminSession({ silent: true });
           setDevToken(null);
           setSessionExpiresAt(null);
-          setInitializing(false);
-          return;
+          setErrorMsg(
+            statusResult.error ||
+              'Sesi Super Admin tidak valid atau telah berakhir. Silakan masuk kembali dengan DEVELOPER_MASTER_KEY.'
+          );
+        } else {
+          setVerificationError(
+            statusResult.error ||
+              'Gagal memverifikasi sesi konsol Super Admin ke server. Coba lagi atau masuk ulang.'
+          );
         }
-        setDevToken(stored.token);
-        setSessionExpiresAt(stored.expiresAt);
-        applySnapshot(
-          statusRes.snapshot.systemConfig || DEFAULT_SYSTEM_CONFIG,
-          statusRes.snapshot.licenses
-        );
-      } finally {
-        if (active) setInitializing(false);
+        return;
       }
-    };
-    void restoreSession();
-    return () => {
-      active = false;
-    };
+
+      setDevToken(storedResult.token);
+      setSessionExpiresAt(storedResult.expiresAt);
+      applySnapshot(
+        statusResult.snapshot.systemConfig || DEFAULT_SYSTEM_CONFIG,
+        statusResult.snapshot.licenses,
+        { notifyParent: false }
+      );
+    } catch {
+      if (isMountedRef.current) {
+        setVerificationError(
+          'Terjadi kesalahan saat memverifikasi sesi konsol Super Admin. Silakan coba lagi atau keluar.'
+        );
+      }
+    } finally {
+      if (timeoutTimer !== null) {
+        window.clearTimeout(timeoutTimer);
+      }
+      if (isMountedRef.current) {
+        setIsVerifying(false);
+      }
+    }
   }, [applySnapshot]);
 
-  const handleSessionExpired = useCallback(() => {
-    clearSuperAdminSession();
+  // Jalankan verifikasi awal HANYA SEKALI saat halaman dibuka; jangan pernah re-run saat sudah di menu konsol
+  useEffect(() => {
+    if (didRunInitialVerifyRef.current) return;
+    didRunInitialVerifyRef.current = true;
+    void verifyStoredSession();
+  }, [verifyStoredSession]);
+
+  // Tunggu verifikasi selesai sebelum navigasi keluar & gunakan replace: true untuk mencegah redirect loop
+  const handleSafeNavigateToApp = useCallback(() => {
+    if (isVerifying) return;
+    onNavigateToApp({ replace: true });
+  }, [isVerifying, onNavigateToApp]);
+
+  const handleForceResetToLogin = useCallback(() => {
+    clearSuperAdminSession({ silent: true });
     setDevToken(null);
     setSessionExpiresAt(null);
+    setVerificationError(null);
+    setIsVerifying(false);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+  }, []);
+
+  const handleSessionExpired = useCallback(() => {
+    clearSuperAdminSession({ silent: true });
+    setDevToken(null);
+    setSessionExpiresAt(null);
+    setVerificationError(null);
     setErrorMsg('Sesi Super Admin telah berakhir. Silakan masukkan kembali DEVELOPER_MASTER_KEY.');
   }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (authenticating) return;
+    if (authenticating || isVerifying) return;
     setErrorMsg(null);
+    setVerificationError(null);
     setSuccessMsg(null);
     setAuthenticating(true);
     try {
@@ -179,8 +276,10 @@ export function SuperAdminConsolePage({
       setDevToken(res.token);
       setSessionExpiresAt(res.expiresAt || null);
       setMasterInput('');
-      applySnapshot(res.snapshot.systemConfig, res.snapshot.licenses);
+      applySnapshot(res.snapshot.systemConfig, res.snapshot.licenses, { notifyParent: true });
       setSuccessMsg('Autentikasi Super Admin berhasil. Sesi terenkripsi sementara aktif.');
+    } catch {
+      setErrorMsg('Terjadi kesalahan saat memverifikasi DEVELOPER_MASTER_KEY.');
     } finally {
       setAuthenticating(false);
     }
@@ -190,6 +289,7 @@ export function SuperAdminConsolePage({
     clearSuperAdminSession();
     setDevToken(null);
     setSessionExpiresAt(null);
+    setVerificationError(null);
     setNewlyGeneratedKey(null);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -467,7 +567,7 @@ export function SuperAdminConsolePage({
           ? 'Versi Trial (Masa Uji Coba Berakhir)'
           : 'Versi Trial (Uji Coba Terbatas)';
 
-  if (initializing) {
+  if (isVerifying) {
     return (
       <div className="min-h-[100dvh] bg-[#F6F3EA] text-[#1B271B] flex items-center justify-center p-6">
         <div className="w-full max-w-sm rounded-3xl bg-[#FFFDF8] border border-[#E6E2D6] p-8 text-center shadow-lg space-y-4">
@@ -478,7 +578,66 @@ export function SuperAdminConsolePage({
             <Loader2 className="w-4 h-4 animate-spin text-[#2B3F29]" />
             <span>Memverifikasi sesi konsol Super Admin...</span>
           </div>
+          <p className="text-xs text-[#6E786D] leading-relaxed">
+            Memeriksa token terenkripsi dengan batas waktu maksimal 7 detik.
+          </p>
+          <button
+            type="button"
+            onClick={handleForceResetToLogin}
+            className="min-h-[40px] px-4 rounded-xl border border-[#D9D4C5] bg-[#F6F3EA] hover:bg-[#E5EEE3] text-xs font-semibold text-[#243825] transition cursor-pointer"
+          >
+            Lewati &amp; Masuk dengan Master Key
+          </button>
         </div>
+      </div>
+    );
+  }
+
+  if (verificationError && !devToken) {
+    return (
+      <div className="min-h-[100dvh] bg-[#F6F3EA] text-[#1B271B] flex items-center justify-center p-6">
+        <section className="w-full max-w-md rounded-3xl bg-[#FFFDF8] border border-[#E6E2D6] p-6 sm:p-8 text-center shadow-xl space-y-5">
+          <div className="flex justify-center">
+            <BrandLogo size="md" variant="light" enableDeveloperTap={false} />
+          </div>
+          <div className="w-12 h-12 mx-auto rounded-2xl bg-[#C87058]/14 border border-[#E2A898] text-[#A44831] flex items-center justify-center">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="font-serif-brand text-xl font-bold text-[#1B271B]">
+              Verifikasi Sesi Tidak Berhasil
+            </h1>
+            <p className="text-xs sm:text-sm text-[#4A554A] leading-relaxed">
+              {verificationError}
+            </p>
+          </div>
+          <div className="space-y-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => void verifyStoredSession()}
+              className="w-full min-h-[44px] px-4 rounded-2xl bg-[#2B3F29] hover:bg-[#243825] text-[#FFFDF8] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Coba Verifikasi Ulang</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleForceResetToLogin}
+              className="w-full min-h-[44px] px-4 rounded-2xl border border-[#C6D2BF] bg-[#F6F3EA] hover:bg-[#E5EEE3] text-[#243825] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              <KeyRound className="w-4 h-4" />
+              <span>Masuk Ulang dengan Master Key</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSafeNavigateToApp}
+              className="w-full min-h-[40px] px-4 rounded-2xl text-[#6E786D] hover:text-[#1B271B] hover:bg-[#F1ECE0] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Keluar ke Aplikasi</span>
+            </button>
+          </div>
+        </section>
       </div>
     );
   }
@@ -506,7 +665,7 @@ export function SuperAdminConsolePage({
           </div>
           <button
             type="button"
-            onClick={onNavigateToApp}
+            onClick={handleSafeNavigateToApp}
             className="min-h-[40px] px-4 rounded-xl bg-[#FFFDF8]/15 hover:bg-[#FFFDF8]/25 border border-white/25 text-[#FFFDF8] text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -646,7 +805,7 @@ export function SuperAdminConsolePage({
 
             <button
               type="button"
-              onClick={onNavigateToApp}
+              onClick={handleSafeNavigateToApp}
               className="min-h-[38px] px-3.5 rounded-xl bg-[#E5EEE3] hover:bg-[#D5E6D2] text-[#243825] text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
