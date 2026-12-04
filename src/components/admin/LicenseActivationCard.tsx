@@ -133,7 +133,7 @@ export function LicenseActivationCard({ session, onToast }: LicenseActivationCar
             <p className="text-xs sm:text-sm text-[#4A554A] leading-relaxed">
               {isPro
                 ? 'Key aktivasi telah terverifikasi dan tersimpan pada penyimpanan lokal serta database. Seluruh fitur Versi Pro aktif sepenuhnya.'
-                : 'Masukkan key aktivasi resmi di bawah ini agar aplikasi langsung beralih dari Versi Trial ke Versi Pro dan tersimpan di perangkat maupun database.'}
+                : 'Masukkan Key Aktivasi atau Developer Master Key di bawah ini agar aplikasi langsung beralih dari Versi Trial ke Versi Pro dan tersimpan di perangkat maupun database.'}
             </p>
           </div>
         </div>
@@ -239,7 +239,9 @@ export function LicenseActivationCard({ session, onToast }: LicenseActivationCar
               htmlFor="settings-license-key-input"
               className="block text-xs font-semibold text-[#243825]"
             >
-              {bootstrapMode ? 'Buat & Daftarkan Key Aktivasi Pertama' : 'Masukkan Key Aktivasi'}
+              {bootstrapMode
+                ? 'Buat & Daftarkan Key Aktivasi Pertama'
+                : 'Key Aktivasi / Developer Master Key'}
             </label>
             <div className="relative flex items-center">
               <KeyRound
@@ -258,7 +260,7 @@ export function LicenseActivationCard({ session, onToast }: LicenseActivationCar
                   setLicenseInput(e.target.value.toUpperCase());
                   if (errorMessage) setErrorMessage(null);
                 }}
-                placeholder="Contoh: SK-PRO-2026-XXXX"
+                placeholder="Masukkan Key Aktivasi atau Developer Master Key"
                 className="w-full min-h-[48px] pl-10 pr-12 rounded-2xl border border-[#D9D4C5] bg-[#FFFDF8] text-sm font-mono tracking-wider text-[#1B271B] placeholder:text-[#6E786D]/70 placeholder:tracking-normal focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B3F29] focus:border-[#2B3F29] transition"
               />
               <button

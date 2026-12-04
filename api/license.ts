@@ -116,6 +116,15 @@ function maskLicenseKey(rawKey: string): string {
   return `${clean.slice(0, 4)}-••••-${clean.slice(-4)}`;
 }
 
+function parseConfiguredMasterKeyHash(): string | null {
+  const token = sanitizeEnvValue(process.env.DEVELOPER_MASTER_KEY);
+  if (!token) return null;
+  if (/^sha256:[0-9a-f]{64}$/i.test(token)) {
+    return token.slice(7).toLowerCase();
+  }
+  return sha256Hex(normalizeLicenseKey(token));
+}
+
 function parseConfiguredEnvLicenseHashes(): string[] {
   const combined = [
     sanitizeEnvValue(process.env.APP_LICENSE_KEYS),
@@ -464,17 +473,26 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
 
   if (method === 'GET') {
     const keyHashParam = getQueryParam(req, 'keyHash');
+    const masterHash = parseConfiguredMasterKeyHash();
     const configuredHashes = parseConfiguredEnvLicenseHashes();
     const dbStatus = await inspectDatabaseLicenseStatus(keyHashParam);
-    const bootstrapAvailable = configuredHashes.length === 0 && dbStatus.totalDatabaseLicenses === 0;
+    const bootstrapAvailable =
+      !masterHash && configuredHashes.length === 0 && dbStatus.totalDatabaseLicenses === 0;
 
-    // Jika keyHash cocok dengan ENV APP_LICENSE_KEYS namun belum tersimpan di DB, anggap aktif
+    const matchesMasterEnv = Boolean(
+      masterHash && keyHashParam && timingSafeHexEqual(masterHash, keyHashParam)
+    );
+    const matchesAppEnv = Boolean(
+      keyHashParam && configuredHashes.some((envHash) => timingSafeHexEqual(envHash, keyHashParam))
+    );
+
+    // Jika keyHash cocok dengan DEVELOPER_MASTER_KEY atau APP_LICENSE_KEYS namun belum tersimpan di DB, anggap aktif
     if (
       !dbStatus.hasActiveDatabaseLicense &&
       keyHashParam &&
       dbStatus.matchedStatus !== 'revoked' &&
       dbStatus.matchedStatus !== 'expired' &&
-      configuredHashes.some((envHash) => timingSafeHexEqual(envHash, keyHashParam))
+      (matchesMasterEnv || matchesAppEnv)
     ) {
       const nowIso = new Date().toISOString();
       res.status(200).json({
@@ -483,9 +501,9 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
         matchedStatus: 'active',
         bootstrapAvailable: false,
         activeLicense: {
-          licenseKeyMasked: 'ENV-••••-ACTIVE',
+          licenseKeyMasked: matchesMasterEnv ? 'MASTER-••••-KEY' : 'ENV-••••-ACTIVE',
           keyHash: keyHashParam.trim().toLowerCase(),
-          holderName: 'Perumahan Saung Kebun',
+          holderName: matchesMasterEnv ? 'Developer Master License' : 'Perumahan Saung Kebun',
           status: 'active',
           activatedAt: nowIso,
           expiresAt: null,
@@ -566,24 +584,25 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
       ? body.deviceLabel.trim().slice(0, 120)
       : null;
 
-  if (normalizedKey.length < 8 || normalizedKey.length > 128) {
+  if (normalizedKey.length < 6 || normalizedKey.length > 128) {
     res.status(400).json({
       ok: false,
-      error: 'Format license key minimal 8 karakter dan maksimal 128 karakter.',
+      error: 'Format license key minimal 6 karakter dan maksimal 128 karakter.',
     });
     return;
   }
 
   const candidateHash = sha256Hex(normalizedKey);
   const maskedKey = maskLicenseKey(normalizedKey);
+  const masterHash = parseConfiguredMasterKeyHash();
   const configuredHashes = parseConfiguredEnvLicenseHashes();
 
   if (action === 'bootstrap') {
     const dbStatus = await inspectDatabaseLicenseStatus();
-    if (configuredHashes.length > 0 || dbStatus.totalDatabaseLicenses > 0) {
+    if (masterHash || configuredHashes.length > 0 || dbStatus.totalDatabaseLicenses > 0) {
       res.status(409).json({
         ok: false,
-        error: 'Lisensi awal sudah terdaftar di server. Masukkan license key yang valid.',
+        error: 'Lisensi awal sudah terdaftar di server. Masukkan key aktivasi atau Developer Master Key yang valid.',
       });
       return;
     }
@@ -609,7 +628,33 @@ export default async function handler(req: VercelReq, res: VercelRes): Promise<v
     return;
   }
 
-  // 1. Cek kecocokan terhadap ENV APP_LICENSE_KEYS / APP_LICENSE_KEY terlebih dahulu
+  // 1. Cek kecocokan terhadap ENV DEVELOPER_MASTER_KEY (selalu dapat mengaktifkan Versi Pro)
+  const matchedMaster = Boolean(masterHash && timingSafeHexEqual(masterHash, candidateHash));
+  if (matchedMaster) {
+    const nowIso = new Date().toISOString();
+    const record: StoredServerLicense = {
+      licenseKeyHash: candidateHash,
+      licenseKeyMasked: maskedKey,
+      holderName:
+        typeof body.holderName === 'string' && body.holderName.trim()
+          ? holderName
+          : 'Developer Master License',
+      status: 'active',
+      deviceLabel,
+      activatedAt: nowIso,
+      expiresAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await persistLicenseToDatabaseAndStore(record);
+    res.status(200).json({
+      ok: true,
+      license: toPublicLicense(record),
+    });
+    return;
+  }
+
+  // 2. Cek kecocokan terhadap ENV APP_LICENSE_KEYS / APP_LICENSE_KEY
   const matchedEnv = configuredHashes.some((envHash) => timingSafeHexEqual(envHash, candidateHash));
   if (matchedEnv) {
     const nowIso = new Date().toISOString();

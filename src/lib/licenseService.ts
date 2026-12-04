@@ -312,10 +312,10 @@ export async function verifyAndActivateLicense(
   holderName?: string
 ): Promise<LicenseActivationResult> {
   const normalized = normalizeLicenseKeyInput(rawLicenseKey);
-  if (normalized.length < 8 || normalized.length > 128) {
+  if (normalized.length < 6 || normalized.length > 128) {
     return {
       ok: false,
-      error: 'Format license key minimal 8 karakter dan maksimal 128 karakter.',
+      error: 'Format license key minimal 6 karakter dan maksimal 128 karakter.',
     };
   }
 
@@ -409,10 +409,10 @@ export async function registerInitialLicenseKey(
   holderName?: string
 ): Promise<LicenseActivationResult> {
   const normalized = normalizeLicenseKeyInput(rawLicenseKey);
-  if (normalized.length < 8 || normalized.length > 128) {
+  if (normalized.length < 6 || normalized.length > 128) {
     return {
       ok: false,
-      error: 'Format license key minimal 8 karakter dan maksimal 128 karakter.',
+      error: 'Format license key minimal 6 karakter dan maksimal 128 karakter.',
     };
   }
 
