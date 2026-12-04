@@ -336,6 +336,7 @@ export function AdminBrandSettingsModal({
                     <BrandLogo
                       size="md"
                       variant="dark"
+                      enableDeveloperTap={false}
                       srcOverride={draft.logo_url}
                       altOverride={`Pratinjau Logo ${draft.app_name}`}
                     />
@@ -352,6 +353,7 @@ export function AdminBrandSettingsModal({
                   <div className="rounded-2xl bg-[#F7F4EC] p-4 border border-[#E6E2D6] flex items-center gap-3">
                     <BrandLogo
                       size="md"
+                      enableDeveloperTap={false}
                       srcOverride={draft.logo_url}
                       altOverride={`Pratinjau Logo ${draft.app_name}`}
                     />
@@ -372,6 +374,7 @@ export function AdminBrandSettingsModal({
                 <div className="flex items-center gap-3 min-w-0">
                   <BrandLogo
                     size="lg"
+                    enableDeveloperTap={false}
                     srcOverride={draft.logo_url}
                     altOverride={`Logo ${draft.app_name}`}
                   />

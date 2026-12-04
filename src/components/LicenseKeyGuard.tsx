@@ -7,18 +7,22 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  PowerOff,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
 import bgLoginAsset from '../assets/bg-login.jpg';
-import { BrandLogo } from './BrandLogo';
+import { BrandLogo, DEVELOPER_PANEL_EVENT } from './BrandLogo';
+import { DeveloperControlModal } from './DeveloperControlModal';
 import { useAppBrand } from '../lib/brandContext';
 import {
   checkLicenseAccess,
   deactivateLicense,
   LICENSE_STORAGE_KEY,
   readStoredLicense,
+  readStoredRemoteControl,
   registerInitialLicenseKey,
+  REMOTE_CONTROL_STORAGE_KEY,
   verifyAndActivateLicense,
   type ActiveLicenseRecord,
   type LicenseActivationResult,
@@ -32,6 +36,8 @@ interface LicenseContextValue {
   checking: boolean;
   activeLicense: ActiveLicenseRecord | null;
   bootstrapAvailable: boolean;
+  remoteAppEnabled: boolean;
+  remoteDisabledMessage: string | null;
   lastReason?: 'missing' | 'revoked' | 'expired' | 'invalid';
   activateKey: (licenseKey: string) => Promise<LicenseActivationResult>;
   registerInitialKey: (
@@ -40,6 +46,7 @@ interface LicenseContextValue {
   ) => Promise<LicenseActivationResult>;
   resetToTrial: (callerRole?: 'admin' | 'warga' | 'petugas') => Promise<{ ok: boolean; error?: string }>;
   refreshLicense: () => Promise<void>;
+  openDeveloperPanel: () => void;
 }
 
 const LicenseContext = createContext<LicenseContextValue>({
@@ -48,10 +55,13 @@ const LicenseContext = createContext<LicenseContextValue>({
   checking: false,
   activeLicense: null,
   bootstrapAvailable: false,
+  remoteAppEnabled: true,
+  remoteDisabledMessage: null,
   activateKey: async () => ({ ok: false, error: 'Layanan lisensi belum siap.' }),
   registerInitialKey: async () => ({ ok: false, error: 'Layanan lisensi belum siap.' }),
   resetToTrial: async () => ({ ok: false, error: 'Layanan lisensi belum siap.' }),
   refreshLicense: async () => undefined,
+  openDeveloperPanel: () => undefined,
 });
 
 export function useAppLicense(): LicenseContextValue {
@@ -94,6 +104,13 @@ export function LicenseKeyGuard({
   const [submitting, setSubmitting] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const [bootstrapAvailable, setBootstrapAvailable] = useState(false);
+  const [remoteAppEnabled, setRemoteAppEnabled] = useState<boolean>(
+    () => readStoredRemoteControl().appEnabled
+  );
+  const [remoteDisabledMessage, setRemoteDisabledMessage] = useState<string | null>(
+    () => readStoredRemoteControl().disabledMessage
+  );
+  const [developerModalOpen, setDeveloperModalOpen] = useState(false);
   const [bootstrapMode, setBootstrapMode] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
@@ -110,6 +127,8 @@ export function LicenseKeyGuard({
       try {
         const result = await checkLicenseAccess();
         setBootstrapAvailable(result.bootstrapAvailable);
+        setRemoteAppEnabled(result.remoteAppEnabled);
+        setRemoteDisabledMessage(result.remoteDisabledMessage);
 
         if (result.unlocked && result.license) {
           setActiveLicense(result.license);
@@ -148,11 +167,43 @@ export function LicenseKeyGuard({
     void runVerificationCheck(false);
   }, [runVerificationCheck]);
 
-  // Sinkronkan apabila status lisensi di localStorage diubah atau dihapus dari tab lain
+  // Buka Panel Kendali Pembuat saat logo Saung Kebun diketuk 5 kali
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOpenDeveloperPanel = () => {
+      setDeveloperModalOpen(true);
+    };
+    window.addEventListener(DEVELOPER_PANEL_EVENT, handleOpenDeveloperPanel);
+    return () => window.removeEventListener(DEVELOPER_PANEL_EVENT, handleOpenDeveloperPanel);
+  }, []);
+
+  // Sinkronkan status remote & lisensi saat fokus/tab aktif kembali atau setiap 30 detik
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncRemoteStatus = () => {
+      if (document.visibilityState !== 'hidden') {
+        void runVerificationCheck(false);
+      }
+    };
+    const timer = window.setInterval(syncRemoteStatus, 30000);
+    window.addEventListener('focus', syncRemoteStatus);
+    document.addEventListener('visibilitychange', syncRemoteStatus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', syncRemoteStatus);
+      document.removeEventListener('visibilitychange', syncRemoteStatus);
+    };
+  }, [runVerificationCheck]);
+
+  // Sinkronkan apabila status lisensi atau kendali jarak jauh di localStorage diubah dari tab lain
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleStorageChange = (event: StorageEvent) => {
-      if (event.key === null || event.key === LICENSE_STORAGE_KEY) {
+      if (
+        event.key === null ||
+        event.key === LICENSE_STORAGE_KEY ||
+        event.key === REMOTE_CONTROL_STORAGE_KEY
+      ) {
         void runVerificationCheck(false);
       }
     };
@@ -160,16 +211,16 @@ export function LicenseKeyGuard({
     return () => window.removeEventListener('storage', handleStorageChange);
   }, [runVerificationCheck]);
 
-  // Kunci scroll halaman latar belakang hanya saat overlay blokir aktif
+  // Kunci scroll halaman latar belakang saat overlay blokir atau nonaktif jarak jauh aktif
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    if (!enforceBlocking || status === 'active') return;
+    if (remoteAppEnabled && (!enforceBlocking || status === 'active')) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = prevOverflow;
     };
-  }, [enforceBlocking, status]);
+  }, [enforceBlocking, remoteAppEnabled, status]);
 
   const activateKey = useCallback(async (rawKey: string): Promise<LicenseActivationResult> => {
     const res = await verifyAndActivateLicense(rawKey);
@@ -214,6 +265,10 @@ export function LicenseKeyGuard({
     await runVerificationCheck(false);
   }, [runVerificationCheck]);
 
+  const openDeveloperPanel = useCallback(() => {
+    setDeveloperModalOpen(true);
+  }, []);
+
   const contextValue = useMemo<LicenseContextValue>(() => {
     const isPro = Boolean(activeLicense && activeLicense.status === 'active');
     return {
@@ -222,21 +277,27 @@ export function LicenseKeyGuard({
       checking,
       activeLicense,
       bootstrapAvailable,
+      remoteAppEnabled,
+      remoteDisabledMessage,
       lastReason,
       activateKey,
       registerInitialKey,
       resetToTrial,
       refreshLicense,
+      openDeveloperPanel,
     };
   }, [
     activeLicense,
     checking,
     bootstrapAvailable,
+    remoteAppEnabled,
+    remoteDisabledMessage,
     lastReason,
     activateKey,
     registerInitialKey,
     resetToTrial,
     refreshLicense,
+    openDeveloperPanel,
   ]);
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -270,8 +331,85 @@ export function LicenseKeyGuard({
     }
   };
 
+  const developerModalElement = (
+    <DeveloperControlModal
+      open={developerModalOpen}
+      onClose={() => setDeveloperModalOpen(false)}
+      onStateChanged={() => runVerificationCheck(false)}
+    />
+  );
+
+  if (!remoteAppEnabled) {
+    return (
+      <LicenseContext.Provider value={contextValue}>
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="remote-disabled-title"
+          className="fixed inset-0 z-[95] overflow-y-auto bg-[#162619] text-[#1B271B] flex flex-col justify-between"
+        >
+          <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 select-none">
+            <img
+              src={bgLoginAsset}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover object-center"
+            />
+            <div className="absolute inset-0 bg-[#162619]/50" />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#162619]/85 via-[#162619]/70 to-[#162619]/92" />
+          </div>
+
+          <main className="relative z-10 flex-1 flex items-center justify-center px-4 sm:px-6 py-8">
+            <section className="w-full max-w-md rounded-3xl bg-[#FFFDF8] border border-[#E6E2D6] shadow-2xl p-6 sm:p-8 text-center space-y-5">
+              <div className="flex justify-center">
+                <BrandLogo size="lg" variant="light" enableDeveloperTap />
+              </div>
+
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-[#C87058]/14 border border-[#E2A898] text-[#A44831] flex items-center justify-center">
+                <PowerOff className="w-6 h-6" />
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-[#6E786D]">
+                  {brand.app_name || 'e-Card Verifikasi'} ·{' '}
+                  {brand.app_subtitle || 'Perumahan Saung Kebun'}
+                </p>
+                <h1
+                  id="remote-disabled-title"
+                  className="font-serif-brand text-xl sm:text-2xl font-bold text-[#1B271B] tracking-tight"
+                >
+                  Aplikasi Sedang Dinonaktifkan
+                </h1>
+                <p className="text-sm text-[#4A554A] leading-relaxed">
+                  {remoteDisabledMessage ||
+                    'Layanan aplikasi sedang dinonaktifkan sementara oleh pembuat sistem.'}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={rechecking}
+                onClick={() => void runVerificationCheck(true)}
+                className="w-full min-h-[46px] px-5 rounded-2xl border border-[#C6D2BF] bg-[#F6F3EA] hover:bg-[#E5EEE3] disabled:opacity-60 text-[#243825] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <RefreshCw className={`w-4 h-4 ${rechecking ? 'animate-spin' : ''}`} />
+                <span>{rechecking ? 'Memeriksa Status...' : 'Periksa Ulang Status Aplikasi'}</span>
+              </button>
+            </section>
+          </main>
+        </div>
+        {developerModalElement}
+      </LicenseContext.Provider>
+    );
+  }
+
   if (!enforceBlocking || (status === 'active' && activeLicense)) {
-    return <LicenseContext.Provider value={contextValue}>{children}</LicenseContext.Provider>;
+    return (
+      <LicenseContext.Provider value={contextValue}>
+        {children}
+        {developerModalElement}
+      </LicenseContext.Provider>
+    );
   }
 
   if (status === 'checking') {
@@ -296,6 +434,7 @@ export function LicenseKeyGuard({
             </p>
           </div>
         </div>
+        {developerModalElement}
       </LicenseContext.Provider>
     );
   }
@@ -496,6 +635,7 @@ export function LicenseKeyGuard({
           </section>
         </main>
       </div>
+      {developerModalElement}
     </LicenseContext.Provider>
   );
 }

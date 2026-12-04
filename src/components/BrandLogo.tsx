@@ -1,9 +1,10 @@
-import { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import watermarkMossAsset from '../assets/saung-kebun-watermark-moss.png';
 import watermarkCreamAsset from '../assets/saung-kebun-watermark-cream.png';
 import { useAppBrand } from '../lib/brandContext';
 
 export const LOGO_SAUNG_KEBUN_SRC = watermarkMossAsset;
+export const DEVELOPER_PANEL_EVENT = 'saungkebun-open-developer-panel';
 
 interface BrandLogoProps {
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
@@ -12,6 +13,7 @@ interface BrandLogoProps {
   srcOverride?: string | null;
   altOverride?: string;
   showWordmark?: boolean;
+  enableDeveloperTap?: boolean;
 }
 
 const SIZE_CLASSES: Record<NonNullable<BrandLogoProps['size']>, string> = {
@@ -41,11 +43,13 @@ export function SaungKebunEmblem({
   tone = 'moss',
   showWordmark = true,
   ariaLabel,
+  onClick,
 }: {
   className?: string;
   tone?: 'cream' | 'moss';
   showWordmark?: boolean;
   ariaLabel?: string;
+  onClick?: (event: React.MouseEvent<SVGSVGElement>) => void;
 }) {
   const uid = useId().replace(/:/g, '');
   const veinMaskId = `sk-vein-${uid}`;
@@ -65,6 +69,7 @@ export function SaungKebunEmblem({
       role={ariaLabel ? 'img' : undefined}
       aria-label={ariaLabel || undefined}
       aria-hidden={ariaLabel ? undefined : true}
+      onClick={onClick}
       className={className}
     >
       <defs>
@@ -201,6 +206,7 @@ export function BrandLogo({
   srcOverride,
   altOverride,
   showWordmark = true,
+  enableDeveloperTap = true,
 }: BrandLogoProps) {
   const { brand } = useAppBrand();
   const hasCustomOverride = srcOverride !== undefined;
@@ -211,10 +217,25 @@ export function BrandLogo({
   const sizeClass = showWordmark ? SIZE_CLASSES[size] : ICON_ONLY_SIZE_CLASSES[size];
 
   const [failed, setFailed] = useState(false);
+  const tapStateRef = useRef<{ count: number; lastTapAt: number }>({ count: 0, lastTapAt: 0 });
 
   useEffect(() => {
     setFailed(false);
   }, [customSrc]);
+
+  const handleLogoTap = (event: React.MouseEvent<Element>) => {
+    if (!enableDeveloperTap || typeof window === 'undefined') return;
+    const now = Date.now();
+    const prev = tapStateRef.current;
+    const nextCount = now - prev.lastTapAt > 1800 ? 1 : prev.count + 1;
+    if (nextCount >= 5) {
+      tapStateRef.current = { count: 0, lastTapAt: 0 };
+      event.stopPropagation();
+      window.dispatchEvent(new CustomEvent(DEVELOPER_PANEL_EVENT));
+      return;
+    }
+    tapStateRef.current = { count: nextCount, lastTapAt: now };
+  };
 
   const contrastFilter = isCream
     ? 'drop-shadow-sm'
@@ -230,7 +251,8 @@ export function BrandLogo({
         referrerPolicy="no-referrer"
         decoding="async"
         onError={() => setFailed(true)}
-        className={`shrink-0 object-contain select-none ${sizeClass} ${contrastFilter} ${className}`.trim()}
+        onClick={handleLogoTap}
+        className={`shrink-0 object-contain select-none ${enableDeveloperTap ? 'cursor-pointer' : ''} ${sizeClass} ${contrastFilter} ${className}`.trim()}
       />
     );
   }
@@ -240,7 +262,8 @@ export function BrandLogo({
       tone={isCream ? 'cream' : 'moss'}
       showWordmark={showWordmark}
       ariaLabel={resolvedAlt}
-      className={`shrink-0 select-none ${sizeClass} ${contrastFilter} ${className}`.trim()}
+      onClick={handleLogoTap}
+      className={`shrink-0 select-none ${enableDeveloperTap ? 'cursor-pointer' : ''} ${sizeClass} ${contrastFilter} ${className}`.trim()}
     />
   );
 }

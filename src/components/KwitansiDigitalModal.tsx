@@ -147,6 +147,7 @@ export function KwitansiDigitalModal(props: KwitansiDigitalModalProps) {
                 <BrandLogo
                   size="md"
                   variant="light"
+                  enableDeveloperTap={false}
                   className="shrink-0"
                 />
                 <div className="flex-1 min-w-0">

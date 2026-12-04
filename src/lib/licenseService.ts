@@ -1,6 +1,7 @@
 import { getSupabaseProbeClient, isSupabaseConfigured } from './supabase';
 
 export const LICENSE_STORAGE_KEY = 'saungkebun_active_license_v1';
+export const REMOTE_CONTROL_STORAGE_KEY = 'saungkebun_remote_app_control_v1';
 
 export interface ActiveLicenseRecord {
   status: 'active';
@@ -12,18 +13,38 @@ export interface ActiveLicenseRecord {
   source: 'localStorage' | 'database';
 }
 
+export interface RemoteAppStatus {
+  appEnabled: boolean;
+  disabledMessage: string | null;
+  updatedAt: string | null;
+}
+
 export interface LicenseCheckResult {
   unlocked: boolean;
   license: ActiveLicenseRecord | null;
   source: 'localStorage' | 'database' | null;
   reason?: 'missing' | 'revoked' | 'expired' | 'invalid';
   bootstrapAvailable: boolean;
+  developerKeyConfigured: boolean;
+  remoteAppEnabled: boolean;
+  remoteDisabledMessage: string | null;
+  remoteControlUpdatedAt: string | null;
 }
 
 export interface LicenseActivationResult {
   ok: boolean;
   license?: ActiveLicenseRecord;
   error?: string;
+}
+
+export interface DeveloperControlSnapshot {
+  developerKeyConfigured: boolean;
+  remoteAppEnabled: boolean;
+  remoteDisabledMessage: string | null;
+  remoteControlUpdatedAt: string | null;
+  edition: 'pro' | 'trial';
+  activeLicense: Omit<ActiveLicenseRecord, 'source'> | null;
+  totalLicenses?: number;
 }
 
 function safeReadStorage(key: string): string | null {
@@ -146,11 +167,39 @@ export function clearStoredLicense(): void {
   safeRemoveStorage(LICENSE_STORAGE_KEY);
 }
 
+export function readStoredRemoteControl(): RemoteAppStatus {
+  try {
+    const raw = safeReadStorage(REMOTE_CONTROL_STORAGE_KEY);
+    if (!raw) {
+      return { appEnabled: true, disabledMessage: null, updatedAt: null };
+    }
+    const parsed = JSON.parse(raw) as Partial<RemoteAppStatus>;
+    return {
+      appEnabled: typeof parsed.appEnabled === 'boolean' ? parsed.appEnabled : true,
+      disabledMessage:
+        typeof parsed.disabledMessage === 'string' && parsed.disabledMessage.trim()
+          ? parsed.disabledMessage.trim()
+          : null,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+    };
+  } catch {
+    return { appEnabled: true, disabledMessage: null, updatedAt: null };
+  }
+}
+
+export function saveStoredRemoteControl(status: RemoteAppStatus): void {
+  safeWriteStorage(REMOTE_CONTROL_STORAGE_KEY, JSON.stringify(status));
+}
+
 interface RemoteLicenseStatusResponse {
   reachable: boolean;
   hasActiveDatabaseLicense: boolean;
   matchedStatus: 'active' | 'revoked' | 'expired' | 'not_found' | 'none';
   bootstrapAvailable: boolean;
+  developerKeyConfigured: boolean;
+  remoteAppEnabled: boolean;
+  remoteDisabledMessage: string | null;
+  remoteControlUpdatedAt: string | null;
   activeLicense: Omit<ActiveLicenseRecord, 'source'> | null;
 }
 
@@ -172,13 +221,36 @@ async function fetchDatabaseLicenseStatus(keyHash?: string): Promise<RemoteLicen
         hasActiveDatabaseLicense?: boolean;
         matchedStatus?: RemoteLicenseStatusResponse['matchedStatus'];
         bootstrapAvailable?: boolean;
+        developerKeyConfigured?: boolean;
+        remoteAppEnabled?: boolean;
+        remoteDisabledMessage?: string | null;
+        remoteControlUpdatedAt?: string | null;
         activeLicense?: Omit<ActiveLicenseRecord, 'source'> | null;
       };
+      const remoteAppEnabled =
+        typeof data.remoteAppEnabled === 'boolean' ? data.remoteAppEnabled : true;
+      const remoteDisabledMessage =
+        typeof data.remoteDisabledMessage === 'string' && data.remoteDisabledMessage.trim()
+          ? data.remoteDisabledMessage.trim()
+          : null;
+      const remoteControlUpdatedAt =
+        typeof data.remoteControlUpdatedAt === 'string' ? data.remoteControlUpdatedAt : null;
+
+      saveStoredRemoteControl({
+        appEnabled: remoteAppEnabled,
+        disabledMessage: remoteDisabledMessage,
+        updatedAt: remoteControlUpdatedAt,
+      });
+
       return {
         reachable: true,
         hasActiveDatabaseLicense: Boolean(data.hasActiveDatabaseLicense),
         matchedStatus: data.matchedStatus || 'none',
         bootstrapAvailable: Boolean(data.bootstrapAvailable),
+        developerKeyConfigured: Boolean(data.developerKeyConfigured),
+        remoteAppEnabled,
+        remoteDisabledMessage,
+        remoteControlUpdatedAt,
         activeLicense: data.activeLicense || null,
       };
     }
@@ -191,9 +263,44 @@ async function fetchDatabaseLicenseStatus(keyHash?: string): Promise<RemoteLicen
     const supabase = getSupabaseProbeClient({ role: 'anon' });
     if (supabase) {
       try {
-        const { data, error } = await supabase.rpc('check_active_license_status', {
-          p_key_hash: keyHash || null,
-        });
+        const [{ data, error }, remoteRpc] = await Promise.all([
+          supabase.rpc('check_active_license_status', {
+            p_key_hash: keyHash || null,
+          }),
+          supabase.rpc('get_remote_app_status'),
+        ]);
+
+        const remotePayload =
+          !remoteRpc.error && remoteRpc.data && typeof remoteRpc.data === 'object'
+            ? (remoteRpc.data as {
+                appEnabled?: boolean;
+                disabledMessage?: string | null;
+                updatedAt?: string | null;
+              })
+            : null;
+        const remoteAppEnabled =
+          remotePayload && typeof remotePayload.appEnabled === 'boolean'
+            ? remotePayload.appEnabled
+            : true;
+        const remoteDisabledMessage =
+          remotePayload &&
+          typeof remotePayload.disabledMessage === 'string' &&
+          remotePayload.disabledMessage.trim()
+            ? remotePayload.disabledMessage.trim()
+            : null;
+        const remoteControlUpdatedAt =
+          remotePayload && typeof remotePayload.updatedAt === 'string'
+            ? remotePayload.updatedAt
+            : null;
+
+        if (!remoteRpc.error && remotePayload) {
+          saveStoredRemoteControl({
+            appEnabled: remoteAppEnabled,
+            disabledMessage: remoteDisabledMessage,
+            updatedAt: remoteControlUpdatedAt,
+          });
+        }
+
         if (!error && data && typeof data === 'object') {
           const payload = data as {
             hasActiveDatabaseLicense?: boolean;
@@ -207,6 +314,10 @@ async function fetchDatabaseLicenseStatus(keyHash?: string): Promise<RemoteLicen
             hasActiveDatabaseLicense: Boolean(payload.hasActiveDatabaseLicense),
             matchedStatus: payload.matchedStatus || 'none',
             bootstrapAvailable: totalLicenses === 0,
+            developerKeyConfigured: false,
+            remoteAppEnabled,
+            remoteDisabledMessage,
+            remoteControlUpdatedAt,
             activeLicense: payload.license || null,
           };
         }
@@ -216,11 +327,16 @@ async function fetchDatabaseLicenseStatus(keyHash?: string): Promise<RemoteLicen
     }
   }
 
+  const cachedRemote = readStoredRemoteControl();
   return {
     reachable: false,
     hasActiveDatabaseLicense: false,
     matchedStatus: 'none',
     bootstrapAvailable: false,
+    developerKeyConfigured: false,
+    remoteAppEnabled: cachedRemote.appEnabled,
+    remoteDisabledMessage: cachedRemote.disabledMessage,
+    remoteControlUpdatedAt: cachedRemote.updatedAt,
     activeLicense: null,
   };
 }
@@ -238,6 +354,10 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
         source: null,
         reason: 'revoked',
         bootstrapAvailable: remote.bootstrapAvailable,
+        developerKeyConfigured: remote.developerKeyConfigured,
+        remoteAppEnabled: remote.remoteAppEnabled,
+        remoteDisabledMessage: remote.remoteDisabledMessage,
+        remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
       };
     }
 
@@ -249,6 +369,10 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
         source: null,
         reason: 'expired',
         bootstrapAvailable: remote.bootstrapAvailable,
+        developerKeyConfigured: remote.developerKeyConfigured,
+        remoteAppEnabled: remote.remoteAppEnabled,
+        remoteDisabledMessage: remote.remoteDisabledMessage,
+        remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
       };
     }
 
@@ -264,6 +388,10 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
         license: synced,
         source: 'database',
         bootstrapAvailable: false,
+        developerKeyConfigured: remote.developerKeyConfigured,
+        remoteAppEnabled: remote.remoteAppEnabled,
+        remoteDisabledMessage: remote.remoteDisabledMessage,
+        remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
       };
     }
 
@@ -273,6 +401,10 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
         license: stored,
         source: 'localStorage',
         bootstrapAvailable: false,
+        developerKeyConfigured: remote.developerKeyConfigured,
+        remoteAppEnabled: remote.remoteAppEnabled,
+        remoteDisabledMessage: remote.remoteDisabledMessage,
+        remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
       };
     }
 
@@ -286,6 +418,10 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
       source: null,
       reason: 'missing',
       bootstrapAvailable: remote.bootstrapAvailable,
+      developerKeyConfigured: remote.developerKeyConfigured,
+      remoteAppEnabled: remote.remoteAppEnabled,
+      remoteDisabledMessage: remote.remoteDisabledMessage,
+      remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
     };
   }
 
@@ -295,6 +431,10 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
       license: stored,
       source: 'localStorage',
       bootstrapAvailable: false,
+      developerKeyConfigured: false,
+      remoteAppEnabled: remote.remoteAppEnabled,
+      remoteDisabledMessage: remote.remoteDisabledMessage,
+      remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
     };
   }
 
@@ -304,6 +444,10 @@ export async function checkLicenseAccess(): Promise<LicenseCheckResult> {
     source: null,
     reason: 'missing',
     bootstrapAvailable: false,
+    developerKeyConfigured: false,
+    remoteAppEnabled: remote.remoteAppEnabled,
+    remoteDisabledMessage: remote.remoteDisabledMessage,
+    remoteControlUpdatedAt: remote.remoteControlUpdatedAt,
   };
 }
 
@@ -492,4 +636,239 @@ export async function deactivateLicense(
   }
 
   return { ok: true };
+}
+
+export async function authenticateDeveloperMasterKey(masterKey: string): Promise<{
+  ok: boolean;
+  token?: string;
+  expiresAt?: string;
+  snapshot?: DeveloperControlSnapshot;
+  error?: string;
+}> {
+  const trimmed = masterKey.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Masukkan kode DEVELOPER_MASTER_KEY terlebih dahulu.' };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    const res = await fetch('/api/license', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'dev_auth',
+        masterKey: trimmed,
+      }),
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      token?: string;
+      expiresAt?: string;
+      developerKeyConfigured?: boolean;
+      remoteAppEnabled?: boolean;
+      remoteDisabledMessage?: string | null;
+      remoteControlUpdatedAt?: string | null;
+      edition?: 'pro' | 'trial';
+      activeLicense?: Omit<ActiveLicenseRecord, 'source'> | null;
+      totalLicenses?: number;
+      error?: string;
+    };
+
+    if (!res.ok || !payload.ok || !payload.token) {
+      return {
+        ok: false,
+        error: payload.error || 'Kode DEVELOPER_MASTER_KEY tidak valid.',
+      };
+    }
+
+    return {
+      ok: true,
+      token: payload.token,
+      expiresAt: payload.expiresAt,
+      snapshot: {
+        developerKeyConfigured: Boolean(payload.developerKeyConfigured),
+        remoteAppEnabled:
+          typeof payload.remoteAppEnabled === 'boolean' ? payload.remoteAppEnabled : true,
+        remoteDisabledMessage: payload.remoteDisabledMessage ?? null,
+        remoteControlUpdatedAt: payload.remoteControlUpdatedAt ?? null,
+        edition: payload.edition === 'pro' ? 'pro' : 'trial',
+        activeLicense: payload.activeLicense ?? null,
+        totalLicenses: payload.totalLicenses,
+      },
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'Tidak dapat terhubung ke server untuk memverifikasi DEVELOPER_MASTER_KEY.',
+    };
+  }
+}
+
+export async function fetchDeveloperControlStatus(devToken: string): Promise<{
+  ok: boolean;
+  snapshot?: DeveloperControlSnapshot;
+  error?: string;
+}> {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    const res = await fetch('/api/license', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${devToken}`,
+      },
+      body: JSON.stringify({ action: 'dev_status' }),
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+
+    const payload = (await res.json().catch(() => ({}))) as Partial<DeveloperControlSnapshot> & {
+      ok?: boolean;
+      error?: string;
+    };
+
+    if (!res.ok || !payload.ok) {
+      return { ok: false, error: payload.error || 'Gagal memuat status panel kendali pembuat.' };
+    }
+
+    return {
+      ok: true,
+      snapshot: {
+        developerKeyConfigured: Boolean(payload.developerKeyConfigured),
+        remoteAppEnabled:
+          typeof payload.remoteAppEnabled === 'boolean' ? payload.remoteAppEnabled : true,
+        remoteDisabledMessage: payload.remoteDisabledMessage ?? null,
+        remoteControlUpdatedAt: payload.remoteControlUpdatedAt ?? null,
+        edition: payload.edition === 'pro' ? 'pro' : 'trial',
+        activeLicense: payload.activeLicense ?? null,
+        totalLicenses: payload.totalLicenses,
+      },
+    };
+  } catch {
+    return { ok: false, error: 'Koneksi ke server gagal.' };
+  }
+}
+
+export async function setRemoteAppEnabled(
+  devToken: string,
+  enabled: boolean,
+  disabledMessage?: string
+): Promise<{
+  ok: boolean;
+  remoteAppEnabled?: boolean;
+  remoteDisabledMessage?: string | null;
+  remoteControlUpdatedAt?: string | null;
+  error?: string;
+}> {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    const res = await fetch('/api/license', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${devToken}`,
+      },
+      body: JSON.stringify({
+        action: 'dev_set_app_enabled',
+        enabled,
+        disabledMessage: disabledMessage?.trim() || undefined,
+      }),
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      remoteAppEnabled?: boolean;
+      remoteDisabledMessage?: string | null;
+      remoteControlUpdatedAt?: string | null;
+      error?: string;
+    };
+
+    if (!res.ok || !payload.ok) {
+      return { ok: false, error: payload.error || 'Gagal memperbarui status aplikasi jarak jauh.' };
+    }
+
+    const nextEnabled =
+      typeof payload.remoteAppEnabled === 'boolean' ? payload.remoteAppEnabled : enabled;
+    const nextMsg = payload.remoteDisabledMessage ?? null;
+    const nextUpdated = payload.remoteControlUpdatedAt ?? new Date().toISOString();
+
+    saveStoredRemoteControl({
+      appEnabled: nextEnabled,
+      disabledMessage: nextMsg,
+      updatedAt: nextUpdated,
+    });
+
+    return {
+      ok: true,
+      remoteAppEnabled: nextEnabled,
+      remoteDisabledMessage: nextMsg,
+      remoteControlUpdatedAt: nextUpdated,
+    };
+  } catch {
+    return { ok: false, error: 'Gagal menghubungi server untuk mengubah status aplikasi.' };
+  }
+}
+
+export async function setDeveloperEdition(
+  devToken: string,
+  edition: 'pro' | 'trial',
+  holderName?: string
+): Promise<{
+  ok: boolean;
+  edition?: 'pro' | 'trial';
+  activeLicense?: ActiveLicenseRecord | null;
+  error?: string;
+}> {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    const res = await fetch('/api/license', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${devToken}`,
+      },
+      body: JSON.stringify({
+        action: 'dev_set_edition',
+        edition,
+        holderName: holderName?.trim() || undefined,
+      }),
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      edition?: 'pro' | 'trial';
+      activeLicense?: Omit<ActiveLicenseRecord, 'source'> | null;
+      error?: string;
+    };
+
+    if (!res.ok || !payload.ok) {
+      return { ok: false, error: payload.error || 'Gagal mengubah edisi aplikasi.' };
+    }
+
+    if (payload.edition === 'pro' && payload.activeLicense) {
+      const saved: ActiveLicenseRecord = {
+        ...payload.activeLicense,
+        status: 'active',
+        source: 'database',
+      };
+      saveStoredLicense(saved);
+      return { ok: true, edition: 'pro', activeLicense: saved };
+    }
+
+    clearStoredLicense();
+    return { ok: true, edition: 'trial', activeLicense: null };
+  } catch {
+    return { ok: false, error: 'Gagal menghubungi server untuk mengubah edisi aplikasi.' };
+  }
 }
