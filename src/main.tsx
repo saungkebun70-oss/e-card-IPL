@@ -5,6 +5,7 @@ import { BrandProvider } from './lib/brandContext.tsx';
 import { SimulationProvider } from './lib/simulationContext.tsx';
 import { AppUpdateProvider } from './lib/appUpdate.tsx';
 import { AppUpdateBanner, OfflineOverlay } from './components/AppUpdateSystem.tsx';
+import { LicenseKeyGuard } from './components/LicenseKeyGuard.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { initBugReportErrorCollector } from './lib/bugReportService.ts';
 import './index.css';
@@ -46,7 +47,9 @@ try {
             <BrandProvider>
               <AppUpdateBanner />
               <OfflineOverlay />
-              <App />
+              <LicenseKeyGuard>
+                <App />
+              </LicenseKeyGuard>
             </BrandProvider>
           </SimulationProvider>
         </AppUpdateProvider>

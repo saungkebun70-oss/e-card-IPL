@@ -335,9 +335,9 @@ export function AdminBrandSettingsModal({
                   <div className="rounded-2xl glass-hero p-4 flex items-center gap-3">
                     <BrandLogo
                       size="md"
+                      variant="dark"
                       srcOverride={draft.logo_url}
                       altOverride={`Pratinjau Logo ${draft.app_name}`}
-                      className="border-white/25"
                     />
                     <div className="min-w-0">
                       <p className="text-sm font-bold text-white truncate">

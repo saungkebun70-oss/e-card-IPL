@@ -6,6 +6,7 @@ import { createServer as createViteServer } from 'vite';
 import sendBotWaHandler from './api/bot-wa/send';
 import webhookBotWaHandler from './api/bot-wa/webhook';
 import driveOAuthHandler from './api/storage/drive-oauth';
+import licenseHandler from './api/license';
 import {
   inspectSupabaseStorageStatus,
   saveHybridThresholdSettings,
@@ -158,6 +159,13 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'ecard-saung-kebun', time: new Date().toISOString() });
+  });
+
+  app.all('/api/license', async (req, res) => {
+    await licenseHandler(
+      req as unknown as Parameters<typeof licenseHandler>[0],
+      res as unknown as Parameters<typeof licenseHandler>[1]
+    );
   });
 
   app.get('/api/storage/status', async (req, res) => {

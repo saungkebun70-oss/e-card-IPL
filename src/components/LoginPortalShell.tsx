@@ -5,6 +5,7 @@ import { useAppBrand } from '../lib/brandContext';
 import { useAppUpdate } from '../lib/appUpdate';
 import { useSimulation } from '../lib/simulationContext';
 import { BrandLogo } from './BrandLogo';
+import { useAppLicense } from './LicenseKeyGuard';
 import { WargaLoginPage } from './WargaLoginPage';
 import { AdminLoginPage } from './AdminLoginPage';
 import { PetugasLoginPage } from './PetugasLoginPage';
@@ -42,6 +43,7 @@ export function LoginPortalShell({
   const [simModalOpen, setSimModalOpen] = useState(false);
   const { currentVersion, updateAvailable, checking, updating, checkForUpdate, applyUpdate } =
     useAppUpdate();
+  const { isPro } = useAppLicense();
   const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
 
   const [flipDirection, setFlipDirection] = useState<'left' | 'right'>('right');
@@ -306,7 +308,7 @@ export function LoginPortalShell({
         </nav>
 
         <p className="text-[10.5px] text-[#E5EEE3]/75 leading-relaxed line-clamp-2">
-          {kopResmiText} · v{currentVersion}
+          {kopResmiText} · v{currentVersion} · {isPro ? 'Versi Pro' : 'Versi Trial'}
         </p>
       </footer>
 

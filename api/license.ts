@@ -1,0 +1,691 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+
+interface VercelReq {
+  method?: string;
+  headers: Record<string, string | string[] | undefined>;
+  query?: Record<string, string | string[] | undefined>;
+  url?: string;
+  body?: unknown;
+  on?: (event: string, listener: (...args: unknown[]) => void) => void;
+}
+
+interface VercelRes {
+  status: (code: number) => VercelRes;
+  json: (data: unknown) => void;
+  setHeader: (name: string, value: string) => void;
+  end: (body?: string) => void;
+}
+
+export interface StoredServerLicense {
+  licenseKeyHash: string;
+  licenseKeyMasked: string;
+  holderName: string;
+  status: 'active' | 'revoked' | 'expired';
+  deviceLabel?: string | null;
+  activatedAt: string;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface ServerLicenseStorePayload {
+  licenses: StoredServerLicense[];
+}
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const LICENSE_STORE_FILE = path.resolve(DATA_DIR, 'license-store.json');
+let memoryLicenses: StoredServerLicense[] = [];
+
+function resolveSafeStorePath(): string {
+  const basePrefix = DATA_DIR.endsWith(path.sep) ? DATA_DIR : `${DATA_DIR}${path.sep}`;
+  if (!LICENSE_STORE_FILE.startsWith(basePrefix)) {
+    throw new Error('Lokasi penyimpanan lisensi tidak valid.');
+  }
+  return LICENSE_STORE_FILE;
+}
+
+function readServerLicenseStore(): StoredServerLicense[] {
+  try {
+    const storePath = resolveSafeStorePath();
+    if (!fs.existsSync(storePath)) {
+      return memoryLicenses;
+    }
+    const raw = fs.readFileSync(storePath, 'utf-8').trim();
+    if (!raw) return memoryLicenses;
+    const parsed = JSON.parse(raw) as Partial<ServerLicenseStorePayload>;
+    if (Array.isArray(parsed.licenses)) {
+      memoryLicenses = parsed.licenses.filter(
+        (item): item is StoredServerLicense =>
+          Boolean(item) &&
+          typeof item.licenseKeyHash === 'string' &&
+          typeof item.licenseKeyMasked === 'string' &&
+          typeof item.status === 'string'
+      );
+    }
+  } catch {
+    // Fallback ke memori bila filesystem read-only (mis. serverless Vercel)
+  }
+  return memoryLicenses;
+}
+
+function writeServerLicenseStore(licenses: StoredServerLicense[]): void {
+  memoryLicenses = licenses;
+  try {
+    const storePath = resolveSafeStorePath();
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(storePath, JSON.stringify({ licenses }, null, 2), 'utf-8');
+  } catch {
+    // Abaikan jika runtime bersifat read-only (Vercel); database Supabase tetap menjadi penyimpan utama
+  }
+}
+
+function sanitizeEnvValue(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^["'`]+|["'`]+$/g, '')
+    .trim();
+}
+
+function normalizeLicenseKey(raw: string): string {
+  return raw.trim().replace(/\s+/g, '').toUpperCase();
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex').toLowerCase();
+}
+
+function timingSafeHexEqual(aHex: string, bHex: string): boolean {
+  const cleanA = aHex.trim().toLowerCase();
+  const cleanB = bHex.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(cleanA) || !/^[0-9a-f]{64}$/.test(cleanB)) {
+    return false;
+  }
+  const bufA = Buffer.from(cleanA, 'hex');
+  const bufB = Buffer.from(cleanB, 'hex');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function maskLicenseKey(rawKey: string): string {
+  const clean = normalizeLicenseKey(rawKey);
+  if (clean.length <= 8) {
+    return `${clean.slice(0, 2)}${'•'.repeat(Math.max(clean.length - 4, 2))}${clean.slice(-2)}`;
+  }
+  return `${clean.slice(0, 4)}-••••-${clean.slice(-4)}`;
+}
+
+function parseConfiguredEnvLicenseHashes(): string[] {
+  const combined = [
+    sanitizeEnvValue(process.env.APP_LICENSE_KEYS),
+    sanitizeEnvValue(process.env.APP_LICENSE_KEY),
+  ]
+    .filter(Boolean)
+    .join(',');
+
+  if (!combined) return [];
+
+  const tokens = combined
+    .split(/[\n,;]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  const hashes: string[] = [];
+  for (const token of tokens) {
+    if (/^sha256:[0-9a-f]{64}$/i.test(token)) {
+      hashes.push(token.slice(7).toLowerCase());
+    } else {
+      hashes.push(sha256Hex(normalizeLicenseKey(token)));
+    }
+  }
+  return hashes;
+}
+
+function getSupabaseServerConfig(): {
+  url: string;
+  apiKey: string;
+  isServiceRole: boolean;
+} | null {
+  const url = sanitizeEnvValue(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL).replace(
+    /\/+$/,
+    ''
+  );
+  const serviceKey = sanitizeEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const anonKey = sanitizeEnvValue(process.env.VITE_SUPABASE_ANON_KEY);
+  if (!url || (!serviceKey && !anonKey)) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return { url, apiKey: serviceKey || anonKey, isServiceRole: Boolean(serviceKey) };
+  } catch {
+    return null;
+  }
+}
+
+async function callSupabaseRest(
+  cfg: { url: string; apiKey: string },
+  endpointPath: string,
+  init: RequestInit
+): Promise<{ ok: boolean; status: number; data: unknown }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(`${cfg.url}/rest/v1/${endpointPath}`, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        apikey: cfg.apiKey,
+        Authorization: `Bearer ${cfg.apiKey}`,
+        'Content-Type': 'application/json',
+        ...(init.headers || {}),
+      },
+    });
+    let data: unknown = null;
+    const text = await res.text();
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = text;
+      }
+    }
+    return { ok: res.ok, status: res.status, data };
+  } catch {
+    return { ok: false, status: 503, data: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function isExpired(expiresAt: string | null | undefined): boolean {
+  if (!expiresAt) return false;
+  const ts = Date.parse(expiresAt);
+  return Number.isFinite(ts) && ts <= Date.now();
+}
+
+function toPublicLicense(record: StoredServerLicense) {
+  return {
+    licenseKeyMasked: record.licenseKeyMasked,
+    keyHash: record.licenseKeyHash,
+    holderName: record.holderName,
+    status: record.status,
+    activatedAt: record.activatedAt,
+    expiresAt: record.expiresAt,
+  };
+}
+
+function getQueryParam(req: VercelReq, key: string): string {
+  const fromQuery = req.query?.[key];
+  if (typeof fromQuery === 'string') return fromQuery;
+  if (Array.isArray(fromQuery)) return fromQuery[0] || '';
+  if (req.url) {
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      return url.searchParams.get(key) || '';
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+async function parseJsonBody(req: VercelReq): Promise<Record<string, unknown> | null> {
+  if (Buffer.isBuffer(req.body)) {
+    try {
+      return JSON.parse(req.body.toString('utf8')) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof req.body === 'string') {
+    try {
+      return JSON.parse(req.body) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+  if (req.body && typeof req.body === 'object') {
+    return req.body as Record<string, unknown>;
+  }
+  if (typeof req.on === 'function') {
+    return await new Promise((resolve) => {
+      const chunks: Buffer[] = [];
+      req.on!('data', (chunk) => {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      });
+      req.on!('end', () => {
+        if (chunks.length === 0) {
+          resolve(null);
+          return;
+        }
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
+        } catch {
+          resolve(null);
+        }
+      });
+      req.on!('error', () => resolve(null));
+    });
+  }
+  return null;
+}
+
+async function inspectDatabaseLicenseStatus(keyHashFilter?: string): Promise<{
+  hasActiveDatabaseLicense: boolean;
+  matchedStatus: 'active' | 'revoked' | 'expired' | 'not_found' | 'none';
+  totalDatabaseLicenses: number;
+  activeLicense: ReturnType<typeof toPublicLicense> | null;
+}> {
+  const cleanHash = (keyHashFilter || '').trim().toLowerCase();
+  const localRecords = readServerLicenseStore();
+  let totalDatabaseLicenses = localRecords.length;
+
+  const supabaseCfg = getSupabaseServerConfig();
+  if (supabaseCfg) {
+    const rpcRes = await callSupabaseRest(supabaseCfg, 'rpc/check_active_license_status', {
+      method: 'POST',
+      body: JSON.stringify({ p_key_hash: cleanHash || null }),
+    });
+    if (rpcRes.ok && rpcRes.data && typeof rpcRes.data === 'object') {
+      const payload = rpcRes.data as {
+        hasActiveDatabaseLicense?: boolean;
+        matchedStatus?: 'active' | 'revoked' | 'expired' | 'not_found' | 'none';
+        totalLicenses?: number;
+        license?: ReturnType<typeof toPublicLicense> | null;
+      };
+      const dbTotal = Number(payload.totalLicenses ?? 0);
+      totalDatabaseLicenses = Math.max(totalDatabaseLicenses, dbTotal);
+      if (payload.matchedStatus === 'revoked' || payload.matchedStatus === 'expired') {
+        return {
+          hasActiveDatabaseLicense: false,
+          matchedStatus: payload.matchedStatus,
+          totalDatabaseLicenses,
+          activeLicense: null,
+        };
+      }
+      if (payload.hasActiveDatabaseLicense && payload.license) {
+        return {
+          hasActiveDatabaseLicense: true,
+          matchedStatus: payload.matchedStatus || 'active',
+          totalDatabaseLicenses,
+          activeLicense: payload.license,
+        };
+      }
+    } else if (supabaseCfg.isServiceRole) {
+      const tableRes = await callSupabaseRest(
+        supabaseCfg,
+        'app_licenses?select=license_key_hash,license_key_masked,holder_name,status,activated_at,expires_at,created_at,updated_at&order=created_at.desc&limit=50',
+        { method: 'GET' }
+      );
+      if (tableRes.ok && Array.isArray(tableRes.data)) {
+        const rows = tableRes.data as Array<{
+          license_key_hash: string;
+          license_key_masked: string;
+          holder_name: string;
+          status: 'active' | 'revoked' | 'expired';
+          activated_at: string | null;
+          expires_at: string | null;
+          created_at: string;
+          updated_at: string;
+        }>;
+        totalDatabaseLicenses = Math.max(totalDatabaseLicenses, rows.length);
+        if (cleanHash) {
+          const matched = rows.find((r) => timingSafeHexEqual(r.license_key_hash, cleanHash));
+          if (matched) {
+            if (matched.status === 'revoked') {
+              return {
+                hasActiveDatabaseLicense: false,
+                matchedStatus: 'revoked',
+                totalDatabaseLicenses,
+                activeLicense: null,
+              };
+            }
+            if (matched.status === 'expired' || isExpired(matched.expires_at)) {
+              return {
+                hasActiveDatabaseLicense: false,
+                matchedStatus: 'expired',
+                totalDatabaseLicenses,
+                activeLicense: null,
+              };
+            }
+            return {
+              hasActiveDatabaseLicense: true,
+              matchedStatus: 'active',
+              totalDatabaseLicenses,
+              activeLicense: {
+                licenseKeyMasked: matched.license_key_masked,
+                keyHash: matched.license_key_hash,
+                holderName: matched.holder_name,
+                status: 'active',
+                activatedAt: matched.activated_at || matched.created_at,
+                expiresAt: matched.expires_at,
+              },
+            };
+          }
+        }
+        const firstActive = rows.find((r) => r.status === 'active' && !isExpired(r.expires_at));
+        if (firstActive) {
+          return {
+            hasActiveDatabaseLicense: true,
+            matchedStatus: cleanHash ? 'not_found' : 'active',
+            totalDatabaseLicenses,
+            activeLicense: {
+              licenseKeyMasked: firstActive.license_key_masked,
+              keyHash: firstActive.license_key_hash,
+              holderName: firstActive.holder_name,
+              status: 'active',
+              activatedAt: firstActive.activated_at || firstActive.created_at,
+              expiresAt: firstActive.expires_at,
+            },
+          };
+        }
+      }
+    }
+  }
+
+  if (cleanHash) {
+    const matchedLocal = localRecords.find((r) => timingSafeHexEqual(r.licenseKeyHash, cleanHash));
+    if (matchedLocal) {
+      if (matchedLocal.status === 'revoked') {
+        return {
+          hasActiveDatabaseLicense: false,
+          matchedStatus: 'revoked',
+          totalDatabaseLicenses,
+          activeLicense: null,
+        };
+      }
+      if (matchedLocal.status === 'expired' || isExpired(matchedLocal.expiresAt)) {
+        return {
+          hasActiveDatabaseLicense: false,
+          matchedStatus: 'expired',
+          totalDatabaseLicenses,
+          activeLicense: null,
+        };
+      }
+      return {
+        hasActiveDatabaseLicense: true,
+        matchedStatus: 'active',
+        totalDatabaseLicenses,
+        activeLicense: toPublicLicense(matchedLocal),
+      };
+    }
+  }
+
+  const activeLocal = localRecords.find((r) => r.status === 'active' && !isExpired(r.expiresAt));
+  if (activeLocal) {
+    return {
+      hasActiveDatabaseLicense: true,
+      matchedStatus: cleanHash ? 'not_found' : 'active',
+      totalDatabaseLicenses,
+      activeLicense: toPublicLicense(activeLocal),
+    };
+  }
+
+  return {
+    hasActiveDatabaseLicense: false,
+    matchedStatus: cleanHash ? 'not_found' : 'none',
+    totalDatabaseLicenses,
+    activeLicense: null,
+  };
+}
+
+async function persistLicenseToDatabaseAndStore(record: StoredServerLicense): Promise<void> {
+  const existing = readServerLicenseStore().filter(
+    (item) => !timingSafeHexEqual(item.licenseKeyHash, record.licenseKeyHash)
+  );
+  writeServerLicenseStore([record, ...existing]);
+
+  const supabaseCfg = getSupabaseServerConfig();
+  if (supabaseCfg && supabaseCfg.isServiceRole) {
+    await callSupabaseRest(supabaseCfg, 'app_licenses?on_conflict=license_key_hash', {
+      method: 'POST',
+      headers: {
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify({
+        license_key_hash: record.licenseKeyHash,
+        license_key_masked: record.licenseKeyMasked,
+        holder_name: record.holderName,
+        status: record.status,
+        device_label: record.deviceLabel || null,
+        activated_at: record.activatedAt,
+        expires_at: record.expiresAt,
+        updated_at: record.updatedAt,
+      }),
+    });
+  }
+}
+
+export default async function handler(req: VercelReq, res: VercelRes): Promise<void> {
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+
+  const method = (req.method || 'GET').toUpperCase();
+
+  if (method === 'GET') {
+    const keyHashParam = getQueryParam(req, 'keyHash');
+    const configuredHashes = parseConfiguredEnvLicenseHashes();
+    const dbStatus = await inspectDatabaseLicenseStatus(keyHashParam);
+    const bootstrapAvailable = configuredHashes.length === 0 && dbStatus.totalDatabaseLicenses === 0;
+
+    // Jika keyHash cocok dengan ENV APP_LICENSE_KEYS namun belum tersimpan di DB, anggap aktif
+    if (
+      !dbStatus.hasActiveDatabaseLicense &&
+      keyHashParam &&
+      dbStatus.matchedStatus !== 'revoked' &&
+      dbStatus.matchedStatus !== 'expired' &&
+      configuredHashes.some((envHash) => timingSafeHexEqual(envHash, keyHashParam))
+    ) {
+      const nowIso = new Date().toISOString();
+      res.status(200).json({
+        ok: true,
+        hasActiveDatabaseLicense: true,
+        matchedStatus: 'active',
+        bootstrapAvailable: false,
+        activeLicense: {
+          licenseKeyMasked: 'ENV-••••-ACTIVE',
+          keyHash: keyHashParam.trim().toLowerCase(),
+          holderName: 'Perumahan Saung Kebun',
+          status: 'active',
+          activatedAt: nowIso,
+          expiresAt: null,
+        },
+      });
+      return;
+    }
+
+    res.status(200).json({
+      ok: true,
+      hasActiveDatabaseLicense: dbStatus.hasActiveDatabaseLicense,
+      matchedStatus: dbStatus.matchedStatus,
+      bootstrapAvailable,
+      activeLicense: dbStatus.activeLicense,
+    });
+    return;
+  }
+
+  if (method !== 'POST') {
+    res.status(405).json({ ok: false, error: 'Metode tidak diizinkan.' });
+    return;
+  }
+
+  const body = await parseJsonBody(req);
+  if (!body) {
+    res.status(400).json({ ok: false, error: 'Payload JSON tidak valid.' });
+    return;
+  }
+
+  const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : 'verify';
+
+  if (action === 'deactivate') {
+    const rawRole = req.headers['x-user-role'] ?? req.headers['X-User-Role'];
+    const callerRole = (Array.isArray(rawRole) ? rawRole[0] : rawRole || '').trim().toLowerCase();
+    if (callerRole !== 'admin') {
+      res.status(403).json({
+        ok: false,
+        error: 'Penonaktifan lisensi hanya diizinkan untuk akun Pengurus / Admin.',
+      });
+      return;
+    }
+
+    const targetHash =
+      typeof body.keyHash === 'string' ? body.keyHash.trim().toLowerCase() : '';
+    const current = readServerLicenseStore();
+    const updatedStore = targetHash
+      ? current.filter((item) => !timingSafeHexEqual(item.licenseKeyHash, targetHash))
+      : [];
+    writeServerLicenseStore(updatedStore);
+
+    const supabaseCfg = getSupabaseServerConfig();
+    if (supabaseCfg && supabaseCfg.isServiceRole && /^[0-9a-f]{64}$/.test(targetHash)) {
+      await callSupabaseRest(
+        supabaseCfg,
+        `app_licenses?license_key_hash=eq.${encodeURIComponent(targetHash)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: 'revoked',
+            updated_at: new Date().toISOString(),
+          }),
+        }
+      );
+    }
+
+    res.status(200).json({ ok: true });
+    return;
+  }
+
+  const rawKey = typeof body.licenseKey === 'string' ? body.licenseKey : '';
+  const normalizedKey = normalizeLicenseKey(rawKey);
+  const holderName =
+    typeof body.holderName === 'string' && body.holderName.trim()
+      ? body.holderName.trim().slice(0, 100)
+      : 'Perumahan Saung Kebun';
+  const deviceLabel =
+    typeof body.deviceLabel === 'string' && body.deviceLabel.trim()
+      ? body.deviceLabel.trim().slice(0, 120)
+      : null;
+
+  if (normalizedKey.length < 8 || normalizedKey.length > 128) {
+    res.status(400).json({
+      ok: false,
+      error: 'Format license key minimal 8 karakter dan maksimal 128 karakter.',
+    });
+    return;
+  }
+
+  const candidateHash = sha256Hex(normalizedKey);
+  const maskedKey = maskLicenseKey(normalizedKey);
+  const configuredHashes = parseConfiguredEnvLicenseHashes();
+
+  if (action === 'bootstrap') {
+    const dbStatus = await inspectDatabaseLicenseStatus();
+    if (configuredHashes.length > 0 || dbStatus.totalDatabaseLicenses > 0) {
+      res.status(409).json({
+        ok: false,
+        error: 'Lisensi awal sudah terdaftar di server. Masukkan license key yang valid.',
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const record: StoredServerLicense = {
+      licenseKeyHash: candidateHash,
+      licenseKeyMasked: maskedKey,
+      holderName,
+      status: 'active',
+      deviceLabel,
+      activatedAt: nowIso,
+      expiresAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await persistLicenseToDatabaseAndStore(record);
+    res.status(201).json({
+      ok: true,
+      license: toPublicLicense(record),
+    });
+    return;
+  }
+
+  // 1. Cek kecocokan terhadap ENV APP_LICENSE_KEYS / APP_LICENSE_KEY terlebih dahulu
+  const matchedEnv = configuredHashes.some((envHash) => timingSafeHexEqual(envHash, candidateHash));
+  if (matchedEnv) {
+    const nowIso = new Date().toISOString();
+    const record: StoredServerLicense = {
+      licenseKeyHash: candidateHash,
+      licenseKeyMasked: maskedKey,
+      holderName,
+      status: 'active',
+      deviceLabel,
+      activatedAt: nowIso,
+      expiresAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await persistLicenseToDatabaseAndStore(record);
+    res.status(200).json({
+      ok: true,
+      license: toPublicLicense(record),
+    });
+    return;
+  }
+
+  // 2. Cek kecocokan terhadap database Supabase / RPC / server store
+  const supabaseCfg = getSupabaseServerConfig();
+  if (supabaseCfg) {
+    const rpcRes = await callSupabaseRest(supabaseCfg, 'rpc/verify_and_activate_license', {
+      method: 'POST',
+      body: JSON.stringify({
+        p_key_hash: candidateHash,
+        p_device_label: deviceLabel,
+      }),
+    });
+    if (rpcRes.ok && rpcRes.data && typeof rpcRes.data === 'object') {
+      const payload = rpcRes.data as {
+        ok?: boolean;
+        error?: string;
+        license?: ReturnType<typeof toPublicLicense>;
+      };
+      if (payload.ok && payload.license) {
+        await persistLicenseToDatabaseAndStore({
+          licenseKeyHash: payload.license.keyHash,
+          licenseKeyMasked: payload.license.licenseKeyMasked,
+          holderName: payload.license.holderName,
+          status: 'active',
+          deviceLabel,
+          activatedAt: payload.license.activatedAt,
+          expiresAt: payload.license.expiresAt,
+          createdAt: payload.license.activatedAt,
+          updatedAt: new Date().toISOString(),
+        });
+        res.status(200).json({ ok: true, license: payload.license });
+        return;
+      }
+      if (payload.error && !payload.error.includes('tidak terdaftar')) {
+        res.status(403).json({ ok: false, error: payload.error });
+        return;
+      }
+    }
+  }
+
+  const dbCheck = await inspectDatabaseLicenseStatus(candidateHash);
+  if (dbCheck.matchedStatus === 'revoked') {
+    res.status(403).json({ ok: false, error: 'License key telah dinonaktifkan.' });
+    return;
+  }
+  if (dbCheck.matchedStatus === 'expired') {
+    res.status(403).json({ ok: false, error: 'License key sudah kedaluwarsa.' });
+    return;
+  }
+  if (dbCheck.matchedStatus === 'active' && dbCheck.activeLicense) {
+    res.status(200).json({ ok: true, license: dbCheck.activeLicense });
+    return;
+  }
+
+  res.status(401).json({
+    ok: false,
+    error: 'License key tidak valid atau tidak terdaftar.',
+  });
+}

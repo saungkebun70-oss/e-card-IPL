@@ -100,6 +100,8 @@ import {
   setDriveAutoRefreshSession,
   startDriveAutoRefreshWatcher,
 } from '../../lib/googleDriveAutoRefresh';
+import { useAppLicense } from '../LicenseKeyGuard';
+import { LicenseActivationCard } from './LicenseActivationCard';
 
 export type SettingsDrawerTab =
   | 'profil'
@@ -111,7 +113,8 @@ export type SettingsDrawerTab =
   | 'info_penyimpanan'
   | 'arsip_drive'
   | 'petugas_nfc'
-  | 'keamanan';
+  | 'keamanan'
+  | 'lisensi';
 
 interface AdminSettingsDrawerProps {
   open: boolean;
@@ -155,6 +158,7 @@ export function AdminSettingsDrawer({
   onToast,
 }: AdminSettingsDrawerProps) {
   const { brand, setBrand } = useAppBrand();
+  const { isPro } = useAppLicense();
   const { simEnabled, setSimEnabled, resetSimData, wipeAndDisableSim } = useSimulation();
   const [confirmWipeSimOpen, setConfirmWipeSimOpen] = useState(false);
   const avatarMap = useAvatarMap();
@@ -485,7 +489,11 @@ export function AdminSettingsDrawer({
               <p className="text-[11px] sm:text-xs text-[#6E786D] leading-relaxed">
                 {isBendahara
                   ? '6 Modul Terpusat, Delegasi Hak Pengurus, Sinkronisasi Status & Audit'
-                  : 'Pusat Pengaturan Terdelegasi — Modul dikelola oleh Bendahara'}
+                  : 'Pusat Pengaturan Terdelegasi — Modul dikelola oleh Bendahara'}{' '}
+                ·{' '}
+                <span className={isPro ? 'font-semibold text-[#243825]' : 'font-semibold text-[#7A5418]'}>
+                  {isPro ? 'Versi Pro' : 'Versi Trial'}
+                </span>
               </p>
             </div>
           </div>
@@ -565,6 +573,12 @@ export function AdminSettingsDrawer({
                   icon: ShieldCheck,
                   locked: false,
                 },
+                {
+                  id: 'lisensi' as const,
+                  label: isPro ? 'Lisensi Pro' : 'Aktivasi Pro',
+                  icon: KeyRound,
+                  locked: false,
+                },
               ] as const
             ).map((tab) => {
               const active = activeTab === tab.id;
@@ -617,6 +631,46 @@ export function AdminSettingsDrawer({
                 onRefresh={onRefresh}
                 onToast={onToast}
               />
+
+              {/* Ringkasan Status Lisensi Trial / Pro & Pintasan Key Aktivasi */}
+              <section
+                aria-label="Status Lisensi Edisi Aplikasi"
+                className="max-w-4xl mx-auto rounded-3xl border border-[#DCE3D7] bg-[#FFFDF8] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs"
+              >
+                <div className="flex items-start gap-3 min-w-0">
+                  <div
+                    className={`w-10 h-10 rounded-2xl border flex items-center justify-center shrink-0 ${
+                      isPro
+                        ? 'bg-[#E5EEE3] border-[#C6D2BF] text-[#243825]'
+                        : 'bg-[#F4E4C4]/65 border-[#E2C285] text-[#5C4114]'
+                    }`}
+                  >
+                    {isPro ? (
+                      <ShieldCheck className="w-5 h-5" />
+                    ) : (
+                      <KeyRound className="w-5 h-5" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm sm:text-base font-bold text-[#1B271B]">
+                      {isPro ? 'Edisi Aktif: Versi Pro' : 'Edisi Aktif: Versi Trial'}
+                    </h3>
+                    <p className="text-xs text-[#4A554A] mt-0.5 leading-relaxed">
+                      {isPro
+                        ? 'Lisensi Pro sudah aktif dan terverifikasi pada perangkat serta database.'
+                        : 'Masukkan key aktivasi resmi untuk beralih dari Versi Trial ke Versi Pro.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('lisensi')}
+                  className="min-h-[40px] px-4 rounded-xl bg-[#2B3F29] hover:bg-[#243825] text-[#FFFDF8] text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isPro ? 'Detail Lisensi Pro' : 'Masukkan Key Aktivasi'}</span>
+                </button>
+              </section>
 
               {isBendahara && (
                 <section
@@ -1898,6 +1952,11 @@ export function AdminSettingsDrawer({
               onRefresh={onRefresh}
               onToast={onToast}
             />
+          )}
+
+          {/* TAB LISENSI & KEY AKTIVASI (VERSI TRIAL -> VERSI PRO) */}
+          {activeTab === 'lisensi' && (
+            <LicenseActivationCard session={session} onToast={onToast} />
           )}
           </div>
         </div>

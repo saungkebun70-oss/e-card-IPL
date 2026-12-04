@@ -451,17 +451,20 @@ async function drawOfficialKop(
   subtitle: string
 ): Promise<number> {
   let y = PAGE_MARGIN;
-  const logoDataUrl = await loadImageAsDataUrl(brand.logo_url);
+  const hasCustomLogo = Boolean(brand.logo_url);
+  const logoDataUrl = await loadImageAsDataUrl(brand.logo_url || watermarkMossAsset);
 
   if (logoDataUrl) {
     try {
-      doc.addImage(logoDataUrl, getImageFormat(logoDataUrl), PAGE_MARGIN, y, 14, 14);
+      const logoW = hasCustomLogo ? 14 : 10.4;
+      const logoH = hasCustomLogo ? 14 : 15;
+      doc.addImage(logoDataUrl, getImageFormat(logoDataUrl), PAGE_MARGIN, y, logoW, logoH);
     } catch {
       // Abaikan jika gambar tidak didukung
     }
   }
 
-  const textX = logoDataUrl ? PAGE_MARGIN + 18 : PAGE_MARGIN;
+  const textX = logoDataUrl ? PAGE_MARGIN + (hasCustomLogo ? 18 : 14.5) : PAGE_MARGIN;
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
