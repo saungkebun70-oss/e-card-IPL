@@ -69,6 +69,10 @@ html[data-theme="emerald"] {
   --theme-input-bg: #FFFDF8;
   --theme-input-border: #D9D4C5;
   --theme-input-text: #1B271B;
+
+  --theme-topbar-from: #1F3A24;
+  --theme-topbar-mid: #28472C;
+  --theme-topbar-to: #2F5233;
 }
 
 html[data-theme="midnight"] {
@@ -111,6 +115,10 @@ html[data-theme="midnight"] {
   --theme-input-bg: #0f1b15;
   --theme-input-border: #2f4632;
   --theme-input-text: #f2f5f0;
+
+  --theme-topbar-from: #111d17;
+  --theme-topbar-mid: #17291f;
+  --theme-topbar-to: #1f3628;
 }
 
 html[data-theme="ocean"] {
@@ -151,6 +159,10 @@ html[data-theme="ocean"] {
   --theme-input-bg: #FFFDF8;
   --theme-input-border: #C6D2BF;
   --theme-input-text: #1B271B;
+
+  --theme-topbar-from: #1F3A24;
+  --theme-topbar-mid: #29492D;
+  --theme-topbar-to: #345838;
 }
 
 html[data-theme="earth"] {
@@ -191,6 +203,10 @@ html[data-theme="earth"] {
   --theme-input-bg: #ffffff;
   --theme-input-border: #d6c8b6;
   --theme-input-text: #1c1917;
+
+  --theme-topbar-from: #431407;
+  --theme-topbar-mid: #6b230f;
+  --theme-topbar-to: #8a3014;
 }
 
 html[data-theme="royal"] {
@@ -231,6 +247,10 @@ html[data-theme="royal"] {
   --theme-input-bg: #ffffff;
   --theme-input-border: #cbd5e1;
   --theme-input-text: #1e293b;
+
+  --theme-topbar-from: #1e293b;
+  --theme-topbar-mid: #29364a;
+  --theme-topbar-to: #334155;
 }
 
 @layer base {
@@ -691,6 +711,26 @@ html[data-theme="midnight"] #printable-report .border-slate-200 {
 
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Bar lisensi menyatu penuh hingga tepi atas & safe-area status bar HP (tanpa celah krem) */
+.saung-license-topbar {
+  background: linear-gradient(
+    100deg,
+    var(--theme-topbar-from, #1F3A24) 0%,
+    var(--theme-topbar-mid, #28472C) 54%,
+    var(--theme-topbar-to, #2F5233) 100%
+  );
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Safe-area header portal otomatis menyesuaikan agar tidak ganda saat bar lisensi aktif */
+.saung-portal-header-top {
+  padding-top: max(0.85rem, env(safe-area-inset-top, 0px));
+}
+
+html[data-license-bar='active'] .saung-portal-header-top {
+  padding-top: 0.75rem;
 }
 
 /* Animasi berjalan 60fps untuk karakter Satpam pada Peta Patroli Real-Time */

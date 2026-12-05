@@ -394,6 +394,33 @@ export function LicenseKeyGuard({
     };
   }, [enforceBlocking, isLockedByMode, isSuperAdminRoute, status, superAdminVerified]);
 
+  // Tandai html[data-license-bar="active"] agar PortalHeader tidak menggandakan safe-area top
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const hasTopBar =
+      !isSuperAdminRoute &&
+      (!enforceBlocking || status === 'active' || superAdminVerified) &&
+      ((!isLockedByMode && systemConfig.app_mode === 'trial') ||
+        (isLockedByMode && superAdminVerified) ||
+        Boolean(publicKeySuccess));
+    if (hasTopBar) {
+      document.documentElement.setAttribute('data-license-bar', 'active');
+    } else {
+      document.documentElement.removeAttribute('data-license-bar');
+    }
+    return () => {
+      document.documentElement.removeAttribute('data-license-bar');
+    };
+  }, [
+    enforceBlocking,
+    isLockedByMode,
+    isSuperAdminRoute,
+    publicKeySuccess,
+    status,
+    superAdminVerified,
+    systemConfig.app_mode,
+  ]);
+
   const activateKey = useCallback(
     async (rawKey: string): Promise<LicenseActivationResult> => {
       const res = await verifyAndActivateLicense(rawKey);
@@ -733,14 +760,14 @@ export function LicenseKeyGuard({
         {publicKeySuccess && (
           <div
             role="status"
-            className="sticky top-0 z-[76] no-print bg-[linear-gradient(100deg,#1B2E1E_0%,#264028_55%,#325335_100%)] text-[#FFFDF8] border-b border-[#86EFAC]/25 px-3.5 py-2.5 shadow-[0_8px_24px_-10px_rgba(14,28,16,0.55)]"
+            className="sticky top-0 z-[76] no-print saung-license-topbar text-[#F6F3EA] border-b border-[#86EFAC]/25 shadow-[0_8px_24px_-10px_rgba(14,28,16,0.55)]"
           >
-            <div className="max-w-5xl mx-auto flex items-center justify-between gap-2.5 text-xs">
+            <div className="max-w-5xl mx-auto px-3 sm:px-4 py-2 flex items-center justify-between gap-2.5 text-xs">
               <div className="min-w-0 flex items-center gap-2.5">
-                <span className="w-7 h-7 rounded-xl bg-[#86EFAC]/15 border border-[#86EFAC]/30 text-[#A7F3D0] flex items-center justify-center shrink-0">
+                <span className="w-7 h-7 rounded-full bg-[#86EFAC]/16 border border-[#86EFAC]/30 text-[#A7F3D0] flex items-center justify-center shrink-0">
                   <CheckCircle2 className="w-4 h-4" />
                 </span>
-                <span className="font-semibold leading-snug text-[#F5FAF4] truncate">
+                <span className="font-semibold leading-snug text-[#F6F3EA] truncate">
                   {publicKeySuccess}
                 </span>
               </div>
@@ -748,7 +775,7 @@ export function LicenseKeyGuard({
                 type="button"
                 onClick={() => setPublicKeySuccess(null)}
                 aria-label="Tutup pemberitahuan aktivasi"
-                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-[#FFFDF8] flex items-center justify-center transition cursor-pointer shrink-0"
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-[#F6F3EA] flex items-center justify-center transition cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -757,8 +784,8 @@ export function LicenseKeyGuard({
         )}
 
         {isLockedByMode && superAdminVerified && (
-          <div className="sticky top-0 z-[75] no-print bg-[#A44831] text-[#FFFDF8] border-b border-white/20 px-3.5 py-2 shadow-sm">
-            <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="sticky top-0 z-[75] no-print bg-[#A44831] pt-[env(safe-area-inset-top,0px)] text-[#FFFDF8] border-b border-white/20 shadow-sm">
+            <div className="max-w-5xl mx-auto px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="inline-flex items-center gap-2 font-semibold">
                 <Wrench className="w-3.5 h-3.5 shrink-0" />
                 <span>
@@ -770,7 +797,7 @@ export function LicenseKeyGuard({
               <button
                 type="button"
                 onClick={() => navigateToSuperAdminConsole()}
-                className="min-h-[30px] px-3 rounded-lg bg-[#FFFDF8] text-[#7A311E] hover:bg-[#F6F3EA] font-bold text-[11px] transition cursor-pointer"
+                className="min-h-[30px] px-3 rounded-full bg-[#FFFDF8] text-[#7A311E] hover:bg-[#F6F3EA] font-bold text-[11px] transition cursor-pointer"
               >
                 Kembali ke /superadmin
               </button>
@@ -782,62 +809,71 @@ export function LicenseKeyGuard({
           <div
             role="status"
             aria-label={isTimedLicenseActive ? 'Indikator Lisensi Berjangka' : 'Indikator Versi Trial'}
-            className="sticky top-0 z-[65] no-print bg-[linear-gradient(100deg,var(--theme-accent)_0%,var(--theme-cta-moss)_58%,var(--theme-accent-2)_100%)] text-[#FFFDF8] border-b border-white/12 px-3 sm:px-4 py-2 shadow-[0_8px_22px_-12px_rgba(16,30,17,0.6)]"
+            className="sticky top-0 z-[65] no-print saung-license-topbar text-[#F6F3EA] border-b border-[#E5EEE3]/14 shadow-[0_6px_18px_-10px_rgba(14,28,16,0.58)]"
           >
-            <div className="max-w-5xl mx-auto flex items-center justify-between gap-2.5">
-              <div className="min-w-0 flex-1 flex items-center gap-2.5">
-                <span
-                  className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${
-                    isExpiringSoon
-                      ? 'bg-[#F4D9A0]/16 border-[#F4D9A0]/35 text-[#F6DFA8]'
-                      : 'bg-white/12 border-white/18 text-[#DCEAD8]'
-                  }`}
-                >
-                  {isTimedLicenseActive && !isExpiringSoon ? (
-                    <ShieldCheck className="w-4 h-4" />
-                  ) : (
-                    <Clock className="w-4 h-4" />
-                  )}
-                </span>
-                <div className="min-w-0 leading-tight">
-                  <p className="text-[11.5px] sm:text-xs font-semibold text-[#FFFDF8] tracking-tight truncate">
-                    {isTimedLicenseActive ? 'Lisensi Berjangka Aktif' : 'Versi Trial'}
-                  </p>
-                  <p
-                    className={`text-[10.5px] sm:text-[11px] font-medium tabular-nums truncate mt-0.5 ${
-                      isExpiringSoon ? 'text-[#F6DFA8]' : 'text-[#CBE0C6]'
+            <div className="max-w-5xl mx-auto px-2.5 sm:px-4 py-1.5">
+              <div className="rounded-2xl sm:rounded-full bg-[#152919]/45 backdrop-blur-md border border-[#E5EEE3]/18 px-2.5 sm:px-3 py-1.5 shadow-[inset_0_1px_0_rgba(246,243,234,0.12)] flex items-center justify-between gap-2">
+                <div className="min-w-0 flex-1 flex items-center gap-2">
+                  <span
+                    className={`w-7 h-7 rounded-full border flex items-center justify-center shrink-0 ${
+                      isExpiringSoon
+                        ? 'bg-[#F4E4C4]/18 border-[#F4E4C4]/40 text-[#F4E4C4]'
+                        : 'bg-[#E5EEE3]/14 border-[#E5EEE3]/24 text-[#DCEAD8]'
                     }`}
                   >
-                    {trialCountdown
-                      ? trialCountdown
-                      : isTimedLicenseActive
-                        ? 'Akses berjangka aktif'
-                        : 'Uji coba terbatas'}
-                  </p>
-                </div>
-              </div>
+                    {isTimedLicenseActive && !isExpiringSoon ? (
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                    ) : (
+                      <Clock className="w-3.5 h-3.5" />
+                    )}
+                  </span>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPublicKeyError(null);
-                    setShowActivationModal(true);
-                  }}
-                  className="min-h-[36px] sm:min-h-[38px] px-3 sm:px-3.5 rounded-full bg-[#FFFDF8]/95 hover:bg-[#FFFDF8] active:scale-[0.98] text-[#1F3320] text-[11px] sm:text-xs font-bold shadow-[0_4px_14px_-4px_rgba(10,20,10,0.45)] border border-white/70 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
-                >
-                  <KeyRound className="w-3.5 h-3.5 text-[#2B3F29] shrink-0" />
-                  <span>Aktivasi Key</span>
-                </button>
-                {superAdminVerified && (
+                  <div className="min-w-0 flex-1 flex flex-col sm:flex-row sm:items-center sm:gap-1.5 leading-tight">
+                    <span className="text-[11px] sm:text-xs font-semibold text-[#F6F3EA] tracking-tight truncate">
+                      {isTimedLicenseActive ? 'Lisensi Berjangka Aktif' : 'Versi Trial'}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="hidden sm:inline text-[#C6D2BF]/65 select-none"
+                    >
+                      ·
+                    </span>
+                    <span
+                      className={`text-[10.5px] sm:text-[11.5px] font-medium tabular-nums truncate ${
+                        isExpiringSoon ? 'text-[#F4E4C4]' : 'text-[#D3E3CE]'
+                      }`}
+                    >
+                      {trialCountdown
+                        ? trialCountdown
+                        : isTimedLicenseActive
+                          ? 'Akses berjangka aktif'
+                          : 'Uji coba terbatas'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    onClick={() => navigateToSuperAdminConsole()}
-                    className="min-h-[36px] px-2 text-[11px] font-semibold text-[#DCEAD8] hover:text-white underline underline-offset-2 whitespace-nowrap shrink-0 cursor-pointer"
+                    onClick={() => {
+                      setPublicKeyError(null);
+                      setShowActivationModal(true);
+                    }}
+                    className="min-h-[34px] sm:min-h-[36px] px-3 sm:px-3.5 rounded-full bg-[#F6F3EA] hover:bg-[#FFFDF8] active:scale-[0.98] text-[#1F3A24] text-[11px] sm:text-xs font-bold border border-[#E5EEE3]/85 shadow-[0_3px_10px_-3px_rgba(10,22,12,0.45)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
                   >
-                    Konsol
+                    <KeyRound className="w-3.5 h-3.5 text-[#2F5233] shrink-0" />
+                    <span>Aktivasi Key</span>
                   </button>
-                )}
+                  {superAdminVerified && (
+                    <button
+                      type="button"
+                      onClick={() => navigateToSuperAdminConsole()}
+                      className="min-h-[34px] px-2 text-[11px] font-semibold text-[#DCEAD8] hover:text-white underline underline-offset-2 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Konsol
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>

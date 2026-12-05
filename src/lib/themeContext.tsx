@@ -28,7 +28,7 @@ export const APP_THEMES: AppThemeOption[] = [
     tagline: 'Velvety Moss & Cream · Default',
     description: 'Tema resmi Perumahan Saung Kebun: hijau lumut beludru berpadu krem hangat alabaster & sage lembut.',
     isDark: false,
-    metaThemeColor: '#F6F3EA',
+    metaThemeColor: '#1F3A24',
     previewColors: {
       primary: '#2B3F29',
       background: '#F6F3EA',
@@ -41,7 +41,7 @@ export const APP_THEMES: AppThemeOption[] = [
     tagline: 'Dark Mode Estetik',
     description: 'Latar hutan malam gelap elegan dengan aksen hijau lumut lembut, nyaman untuk patroli malam.',
     isDark: true,
-    metaThemeColor: '#0b1410',
+    metaThemeColor: '#111d17',
     previewColors: {
       primary: '#34d399',
       background: '#0b1410',
@@ -54,7 +54,7 @@ export const APP_THEMES: AppThemeOption[] = [
     tagline: 'Sage Segar & Daun Hutan',
     description: 'Nuansa hijau sage sejuk berpadu krem lembut yang bersih dan menenangkan.',
     isDark: false,
-    metaThemeColor: '#EEF3EB',
+    metaThemeColor: '#1F3A24',
     previewColors: {
       primary: '#384E35',
       background: '#EEF3EB',
@@ -67,7 +67,7 @@ export const APP_THEMES: AppThemeOption[] = [
     tagline: 'Krem & Terracotta',
     description: 'Nuansa hangat modern terracotta berpadu latar krem yang ramah dan elegan.',
     isDark: false,
-    metaThemeColor: '#faf8f5',
+    metaThemeColor: '#431407',
     previewColors: {
       primary: '#c2410c',
       background: '#faf8f5',
@@ -80,7 +80,7 @@ export const APP_THEMES: AppThemeOption[] = [
     tagline: 'Slate Minimalis',
     description: 'Nuansa abu-abu batu modern yang tenang dan profesional.',
     isDark: false,
-    metaThemeColor: '#f4f5f2',
+    metaThemeColor: '#1e293b',
     previewColors: {
       primary: '#334155',
       background: '#f4f5f2',
@@ -130,11 +130,12 @@ export function applyThemeToDocument(themeId: AppThemeId): void {
   try {
     if (Capacitor.isNativePlatform()) {
       void StatusBar.setOverlaysWebView({ overlay: false }).catch(() => {});
+      // Style.Dark menghasilkan ikon & jam status bar berwarna putih/terang agar kontras di atas bar hijau hutan tua
       void StatusBar.setStyle({
-        style: option.isDark ? Style.Dark : Style.Light,
+        style: Style.Dark,
       }).catch(() => {});
       void StatusBar.setBackgroundColor({
-        color: option.isDark ? '#0B1410' : '#F6F3EA',
+        color: option.metaThemeColor,
       }).catch(() => {});
     }
   } catch {

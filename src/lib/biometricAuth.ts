@@ -811,8 +811,14 @@ export async function enrollAdminBiometric(
   profile?: AdminBiometricEnrollmentProfile;
   error?: string;
 }> {
-  if (session.role !== 'admin' || !session.blok_rumah) {
-    return { ok: false, error: 'Hanya akun Pengurus / Admin yang dapat mengaktifkan fitur ini.' };
+  if (
+    session.role !== 'admin' ||
+    !session.blok_rumah ||
+    session.is_active_pengurus === false ||
+    session.admin_permission === 'warga' ||
+    String(session.jabatan || '').trim().toLowerCase() === 'warga'
+  ) {
+    return { ok: false, error: 'Hanya akun Pengurus aktif yang dapat mengaktifkan fitur ini.' };
   }
   if (!availability.isAvailable || availability.provider === 'none') {
     return {
@@ -844,7 +850,10 @@ export async function enrollAdminBiometric(
       username: session.blok_rumah,
       nama: session.nama_warga || session.blok_rumah,
       jabatan: session.jabatan,
-      admin_permission: session.admin_permission,
+      admin_permission:
+        session.admin_permission === 'full' || session.admin_permission === 'add_only'
+          ? session.admin_permission
+          : undefined,
       enrolled_at: new Date(now).toISOString(),
       expires_at: new Date(now + BIOMETRIC_ENROLLMENT_TTL_MS).toISOString(),
       provider: availability.provider,

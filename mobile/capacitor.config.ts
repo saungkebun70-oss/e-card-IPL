@@ -36,17 +36,17 @@ const config: CapacitorConfig = {
     allowNavigation: ['e-card-ipl.vercel.app', '*.supabase.co'],
   },
   android: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#1F3A24',
   },
   ios: {
-    contentInset: 'automatic',
-    backgroundColor: '#FFFFFF',
+    contentInset: 'never',
+    backgroundColor: '#1F3A24',
   },
   plugins: {
     StatusBar: {
       overlaysWebView: false,
-      style: 'LIGHT',
-      backgroundColor: '#FFFFFF',
+      style: 'DARK',
+      backgroundColor: '#1F3A24',
     },
     LocalNotifications: {
       iconColor: '#059669',

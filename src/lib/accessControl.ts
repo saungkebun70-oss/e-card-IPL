@@ -61,17 +61,14 @@ export {
 };
 
 /**
- * Menentukan apakah sesi saat ini adalah pemilik penuh Pengaturan Sistem Terpusat
- * (khusus Bendahara aktif — Andriansyah).
+ * Menentukan apakah sesi saat ini adalah pengurus aktif pemegang level
+ * "Akses Penuh Keuangan & Master" (tidak terikat satu jabatan tertentu).
  */
 export function isCentralSettingsOwner(session?: SessionUser | null): boolean {
   if (!session || session.role !== 'admin' || session.is_active_pengurus === false) {
     return false;
   }
-  const username = normalizePengurusUsername(session.blok_rumah);
-  const isBendaharaIdentity =
-    session.jabatan === 'Bendahara' || username === 'andriansyah';
-  return isBendaharaFullAccess(session) && isBendaharaIdentity;
+  return isBendaharaFullAccess(session);
 }
 
 /**

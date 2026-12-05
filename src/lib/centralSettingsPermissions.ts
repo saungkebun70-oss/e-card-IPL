@@ -187,20 +187,22 @@ function isBendaharaActor(actor: {
   if (role !== 'admin' && role !== 'bendahara') {
     return false;
   }
-  const username = normalizePengurusUsername(actor.blok_rumah);
-  const isBendaharaIdentity =
-    actor.jabatan === 'Bendahara' || role === 'bendahara' || username === 'andriansyah';
-  if (!isBendaharaIdentity) {
+  if (actor.admin_permission === 'full') {
+    return true;
+  }
+  if (actor.admin_permission === 'add_only' || actor.admin_permission === 'warga') {
     return false;
   }
-  return actor.admin_permission === 'full' || actor.admin_permission === undefined;
+  const username = normalizePengurusUsername(actor.blok_rumah);
+  return actor.jabatan === 'Bendahara' || role === 'bendahara' || username === 'andriansyah';
 }
 
 /**
  * Mengevaluasi apakah seorang Pengurus berhak mengakses modul Pengaturan Sistem Terpusat tertentu.
- * - Secara default HANYA Bendahara (Andriansyah) aktif yang memiliki akses penuh ke seluruh modul.
- * - Pengurus lain (Ketua, Humas, Pembina, Seksi Olahraga) hanya diizinkan bila status Pengurus aktif
- *   dan Bendahara memberikan status `granted` pada kunci modul di `pengurus_settings_permissions`.
+ * - Setiap Pengurus aktif dengan level "Akses Penuh Keuangan & Master" (`admin_permission === 'full'`)
+ *   memiliki akses penuh ke seluruh modul secara mandiri (tidak terikat satu jabatan tertentu).
+ * - Pengurus lain hanya diizinkan bila status Pengurus aktif dan diberikan status `granted`
+ *   pada kunci modul di `pengurus_settings_permissions`.
  */
 export function canAccessCentralSetting(
   actor: SessionUser | AccountLoginGuardRecord | null | undefined,
@@ -562,7 +564,7 @@ export async function syncPengurusToWargaStatus(
   if (!hasPermission) {
     return {
       error:
-        'Akses ditolak: hanya Bendahara atau Pengurus berizin settings.residents_blocks yang dapat mengubah status Pengurus.',
+        'Akses ditolak: hanya pengurus aktif dengan Akses Penuh Keuangan & Master atau izin settings.residents_blocks yang dapat mengubah status Pengurus.',
     };
   }
 
@@ -573,15 +575,6 @@ export async function syncPengurusToWargaStatus(
       normalizePengurusUsername(p.username) === targetNormUser ||
       (targetCanonBlok !== '' && canonicalizeResidentBlok(p.blokRumah) === targetCanonBlok)
   );
-
-  const isTargetBendahara =
-    catalogMatch?.jabatan === 'Bendahara' || targetNormUser === 'andriansyah';
-  if (isTargetBendahara && !isActivePengurus) {
-    return {
-      error:
-        'Tidak dapat menonaktifkan satu-satunya Bendahara aktif. Minimal harus ada 1 Bendahara aktif.',
-    };
-  }
 
   const supabase = getSupabaseClient(session);
   if (supabase && isSupabaseConfigured()) {

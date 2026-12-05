@@ -54,7 +54,7 @@ export function PortalHeader({
       />
 
       {/* Bar Atas Header (Menu — Logo & Judul — Notifikasi) */}
-      <div className="relative z-10 flex items-center justify-between px-4 pt-[max(0.85rem,env(safe-area-inset-top))] gap-2">
+      <div className="relative z-10 flex items-center justify-between px-4 saung-portal-header-top gap-2">
         {/* Kiri: Tombol Menu Bulat Kaca Buram (disembunyikan di desktop saat sidebar permanen aktif) */}
         <button
           type="button"

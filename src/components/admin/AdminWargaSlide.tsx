@@ -25,6 +25,7 @@ import {
   APP_ADMIN_PORTAL_URL,
   isBendaharaFullAccess,
   isBendaharaOnly,
+  isSuperAdminRoleString,
   NOMINAL_IPL_STANDAR,
   resolveOccupancyStatus,
   SUSUNAN_PENGURUS,
@@ -137,7 +138,26 @@ const JABATAN_PENGURUS_OPTIONS = [
   'Seksi Olahraga',
   'Sekretaris',
   'Keamanan',
+  'Warga',
 ] as const;
+
+function isWargaJabatanOrPermission(jabatan?: string | null, permission?: AdminPermission): boolean {
+  return String(jabatan || '').trim().toLowerCase() === 'warga' || permission === 'warga';
+}
+
+function isActiveFullAccessPengurus(p: Pick<PengurusLingkunganRecord, 'aktif' | 'jabatan' | 'permission'>): boolean {
+  return Boolean(p.aktif) && !isWargaJabatanOrPermission(p.jabatan, p.permission) && p.permission === 'full';
+}
+
+function getPermissionLabelShort(p: Pick<PengurusLingkunganRecord, 'aktif' | 'jabatan' | 'permission'>): string {
+  if (isWargaJabatanOrPermission(p.jabatan, p.permission)) {
+    return 'Warga · Tanpa Akses Portal';
+  }
+  if (p.permission === 'full') {
+    return 'Akses Penuh Keuangan & Master';
+  }
+  return 'Monitor & Pengesahan Ketua';
+}
 
 function buildPengurusPinWaMessage(p: PengurusLingkunganRecord): string {
   return WA_PIN_PENGURUS_TEMPLATE_DEFAULT
@@ -145,7 +165,7 @@ function buildPengurusPinWaMessage(p: PengurusLingkunganRecord): string {
     .replaceAll('{jabatan}', p.jabatan)
     .replaceAll('{link}', APP_ADMIN_PORTAL_URL)
     .replaceAll('{username}', p.username)
-    .replaceAll('{pin}', p.pin_akses && !p.pin_akses.includes('•') ? p.pin_akses : '(Hubungi Bendahara)');
+    .replaceAll('{pin}', p.pin_akses && !p.pin_akses.includes('•') ? p.pin_akses : '(Hubungi Pengurus Akses Penuh)');
 }
 
 export function AdminWargaSlide({
@@ -184,6 +204,9 @@ export function AdminWargaSlide({
   // State khusus Tab Pengurus Lingkungan
   const [pengurusModalOpen, setPengurusModalOpen] = useState(false);
   const [pengurusForm, setPengurusForm] = useState<PengurusFormState>(EMPTY_PENGURUS_FORM);
+  const [previousNonWargaJabatan, setPreviousNonWargaJabatan] = useState<string>('Humas');
+  const [pengurusFormError, setPengurusFormError] = useState<string | null>(null);
+  const [wargaDemotionConfirmOpen, setWargaDemotionConfirmOpen] = useState(false);
   const [savingPengurus, setSavingPengurus] = useState(false);
   const [deletePengurusTarget, setDeletePengurusTarget] = useState<PengurusLingkunganRecord | null>(null);
   const [deletingPengurus, setDeletingPengurus] = useState(false);
@@ -195,25 +218,40 @@ export function AdminWargaSlide({
   }, [wargaList]);
 
   const resolvedPengurusList = useMemo<PengurusLingkunganRecord[]>(() => {
-    if (pengurusList && pengurusList.length > 0) return pengurusList;
-    return SUSUNAN_PENGURUS.map((p) => ({
-      id: `default-${p.username}`,
-      nama: p.nama,
-      jabatan: p.jabatan,
-      username: p.username,
-      blok_rumah: p.blokRumah,
-      no_wa: '',
-      pin_akses: '••••••',
-      permission: p.permission,
-      aktif: true,
-      is_default: true,
-    }));
+    const rawList: PengurusLingkunganRecord[] =
+      pengurusList && pengurusList.length > 0
+        ? pengurusList
+        : SUSUNAN_PENGURUS.map((p) => ({
+            id: `default-${p.username}`,
+            nama: p.nama,
+            jabatan: p.jabatan,
+            username: p.username,
+            blok_rumah: p.blokRumah,
+            no_wa: '',
+            pin_akses: '••••••',
+            permission: p.permission,
+            aktif: true,
+            is_default: true,
+          }));
+
+    // Isolasi total Superadmin: jangan pernah tampilkan role/akun Superadmin dalam struktur pengurus lingkungan
+    return rawList.filter(
+      (p) =>
+        !isSuperAdminRoleString(p.jabatan) &&
+        !isSuperAdminRoleString(p.username) &&
+        !isSuperAdminRoleString(p.nama)
+    );
   }, [pengurusList]);
+
+  const activeFullAccessPengurusCount = useMemo(
+    () => resolvedPengurusList.filter((p) => isActiveFullAccessPengurus(p)).length,
+    [resolvedPengurusList]
+  );
 
   const pengurusBlokKeySet = useMemo(() => {
     const keys = new Set<string>();
     for (const p of resolvedPengurusList) {
-      if (p.aktif && p.blok_rumah) {
+      if (p.aktif && !isWargaJabatanOrPermission(p.jabatan, p.permission) && p.blok_rumah) {
         const key = canonicalizeBlokKey(p.blok_rumah);
         if (key) keys.add(key);
       }
@@ -604,6 +642,13 @@ export function AdminWargaSlide({
   };
 
   const openAddPengurusModal = () => {
+    if (!canManageFull) {
+      onToast('error', 'Hanya pengurus aktif dengan Akses Penuh Keuangan & Master yang dapat menambah pengurus.');
+      return;
+    }
+    setPengurusFormError(null);
+    setWargaDemotionConfirmOpen(false);
+    setPreviousNonWargaJabatan('Humas');
     setPengurusForm({
       ...EMPTY_PENGURUS_FORM,
       pin_akses: generateRandomPin(),
@@ -612,51 +657,210 @@ export function AdminWargaSlide({
   };
 
   const openEditPengurusModal = (p: PengurusLingkunganRecord) => {
+    if (!canManageFull) {
+      onToast('error', 'Hanya pengurus aktif dengan Akses Penuh Keuangan & Master yang dapat mengubah data pengurus.');
+      return;
+    }
+    const isWargaStatus = isWargaJabatanOrPermission(p.jabatan, p.permission);
+    setPengurusFormError(null);
+    setWargaDemotionConfirmOpen(false);
+    setPreviousNonWargaJabatan(isWargaStatus ? 'Humas' : p.jabatan || 'Humas');
     setPengurusForm({
       id: p.id,
       nama: p.nama,
-      jabatan: p.jabatan,
+      jabatan: isWargaStatus ? 'Warga' : p.jabatan,
       username: p.username,
       blok_rumah: p.blok_rumah || '',
       no_wa: isRealRegisteredPhone(p.no_wa) ? normalizePhoneNumber(p.no_wa) : '',
       pin_akses: /^\d{6}$/.test(p.pin_akses) ? p.pin_akses : generateRandomPin(),
-      permission: p.permission,
-      aktif: p.aktif,
+      permission: isWargaStatus ? 'warga' : p.permission,
+      aktif: isWargaStatus ? false : p.aktif,
     });
     setPengurusModalOpen(true);
   };
 
-  const handleSubmitPengurusForm = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleJabatanChange = (nextJabatan: string) => {
+    setPengurusFormError(null);
+    if (nextJabatan === 'Warga') {
+      if (pengurusForm.jabatan && pengurusForm.jabatan !== 'Warga') {
+        setPreviousNonWargaJabatan(pengurusForm.jabatan);
+      }
+      setPengurusForm((prev) => ({
+        ...prev,
+        jabatan: 'Warga',
+        permission: 'warga',
+        aktif: false,
+      }));
+      return;
+    }
+
+    setPreviousNonWargaJabatan(nextJabatan);
+    setPengurusForm((prev) => {
+      const wasWarga = isWargaJabatanOrPermission(prev.jabatan, prev.permission);
+      return {
+        ...prev,
+        jabatan: nextJabatan,
+        // Lepas ketergantungan Bendahara: pertahankan hak akses saat ini (atau kembali ke Monitor jika sebelumnya Warga)
+        permission: wasWarga ? 'add_only' : prev.permission,
+        aktif: wasWarga ? true : prev.aktif,
+      };
+    });
+  };
+
+  const handlePermissionChange = (nextPermission: AdminPermission) => {
+    setPengurusFormError(null);
+    if (nextPermission === 'warga') {
+      if (pengurusForm.jabatan && pengurusForm.jabatan !== 'Warga') {
+        setPreviousNonWargaJabatan(pengurusForm.jabatan);
+      }
+      setPengurusForm((prev) => ({
+        ...prev,
+        jabatan: 'Warga',
+        permission: 'warga',
+        aktif: false,
+      }));
+      return;
+    }
+
+    setPengurusForm((prev) => {
+      const wasWarga = isWargaJabatanOrPermission(prev.jabatan, prev.permission);
+      return {
+        ...prev,
+        jabatan: wasWarga ? previousNonWargaJabatan || 'Humas' : prev.jabatan,
+        permission: nextPermission,
+        aktif: wasWarga ? true : prev.aktif,
+      };
+    });
+  };
+
+  const validatePengurusBeforeSave = (): string | null => {
+    if (!canManageFull) {
+      return 'Hanya pengurus aktif dengan Akses Penuh Keuangan & Master yang dapat mengelola jabatan & hak akses.';
+    }
+    if (
+      isSuperAdminRoleString(pengurusForm.jabatan) ||
+      isSuperAdminRoleString(pengurusForm.username) ||
+      isSuperAdminRoleString(pengurusForm.nama)
+    ) {
+      return 'Peran Superadmin berada di luar struktur kepengurusan lingkungan dan tidak dapat ditetapkan melalui menu ini.';
+    }
+
+    const isTargetWarga = isWargaJabatanOrPermission(pengurusForm.jabatan, pengurusForm.permission);
+    const normalizedJabatan = isTargetWarga ? 'Warga' : pengurusForm.jabatan.trim();
+    const normalizedPermission: AdminPermission = isTargetWarga ? 'warga' : pengurusForm.permission;
+    const normalizedAktif = isTargetWarga ? false : Boolean(pengurusForm.aktif);
+    const targetUsernameKey = pengurusForm.username.trim().toLowerCase();
+
+    const simulatedList = resolvedPengurusList.map((item) => {
+      const isMatch =
+        (pengurusForm.id && item.id === pengurusForm.id) ||
+        item.username.toLowerCase() === targetUsernameKey;
+      if (!isMatch) return item;
+      return {
+        ...item,
+        jabatan: normalizedJabatan,
+        permission: normalizedPermission,
+        aktif: normalizedAktif,
+      };
+    });
+
+    const existsInList = resolvedPengurusList.some(
+      (item) =>
+        (pengurusForm.id && item.id === pengurusForm.id) ||
+        item.username.toLowerCase() === targetUsernameKey
+    );
+
+    if (!existsInList) {
+      simulatedList.push({
+        id: pengurusForm.id || `new-${targetUsernameKey}`,
+        nama: pengurusForm.nama.trim(),
+        jabatan: normalizedJabatan,
+        username: targetUsernameKey,
+        blok_rumah: pengurusForm.blok_rumah.trim() || null,
+        no_wa: pengurusForm.no_wa.trim(),
+        pin_akses: pengurusForm.pin_akses,
+        permission: normalizedPermission,
+        aktif: normalizedAktif,
+      });
+    }
+
+    const remainingActiveFullCount = simulatedList.filter((item) =>
+      isActiveFullAccessPengurus(item)
+    ).length;
+
+    if (remainingActiveFullCount < 1) {
+      return 'Minimal 1 pengurus aktif harus tetap memegang "Akses Penuh Keuangan & Master". Berikan Akses Penuh ke pengurus lain terlebih dahulu sebelum mengubah atau menonaktifkan akun ini.';
+    }
+
+    return null;
+  };
+
+  const executeSavePengurus = async () => {
     if (savingPengurus) return;
+    const validationError = validatePengurusBeforeSave();
+    if (validationError) {
+      setPengurusFormError(validationError);
+      setWargaDemotionConfirmOpen(false);
+      onToast('error', validationError);
+      return;
+    }
+
+    const isTargetWarga = isWargaJabatanOrPermission(pengurusForm.jabatan, pengurusForm.permission);
     setSavingPengurus(true);
+    setPengurusFormError(null);
     try {
       const res = await savePengurusLingkunganAdmin(session, {
         id: pengurusForm.id,
         nama: pengurusForm.nama,
-        jabatan: pengurusForm.jabatan,
+        jabatan: isTargetWarga ? 'Warga' : pengurusForm.jabatan,
         username: pengurusForm.username,
         blok_rumah: pengurusForm.blok_rumah.trim() || null,
         no_wa: pengurusForm.no_wa.trim() ? normalizePhoneNumber(pengurusForm.no_wa) : '',
         pin_akses: pengurusForm.pin_akses,
-        permission: pengurusForm.permission,
-        aktif: pengurusForm.aktif,
+        permission: isTargetWarga ? 'warga' : pengurusForm.permission,
+        aktif: isTargetWarga ? false : pengurusForm.aktif,
       });
       if (res.error || !res.data) {
-        onToast('error', res.error || 'Gagal menyimpan data Pengurus Lingkungan.');
+        const errMsg = res.error || 'Gagal menyimpan data Pengurus Lingkungan.';
+        setPengurusFormError(errMsg);
+        setWargaDemotionConfirmOpen(false);
+        onToast('error', errMsg);
       } else {
         onToast(
           'success',
-          pengurusForm.id
-            ? `Data pengurus ${res.data.nama} (${res.data.jabatan}) berhasil diperbarui.`
-            : `Pengurus baru ${res.data.nama} (${res.data.jabatan}) berhasil ditambahkan.`
+          isTargetWarga
+            ? `${res.data.nama} diubah ke status Warga. Akses Portal Pengurus dicabut dan data warga tetap aman.`
+            : pengurusForm.id
+              ? `Data pengurus ${res.data.nama} (${res.data.jabatan}) berhasil diperbarui.`
+              : `Pengurus baru ${res.data.nama} (${res.data.jabatan}) berhasil ditambahkan.`
         );
+        setWargaDemotionConfirmOpen(false);
         setPengurusModalOpen(false);
         await onRefresh();
       }
     } finally {
       setSavingPengurus(false);
     }
+  };
+
+  const handleSubmitPengurusForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingPengurus) return;
+
+    const validationError = validatePengurusBeforeSave();
+    if (validationError) {
+      setPengurusFormError(validationError);
+      onToast('error', validationError);
+      return;
+    }
+
+    const isTargetWarga = isWargaJabatanOrPermission(pengurusForm.jabatan, pengurusForm.permission);
+    if (isTargetWarga && !wargaDemotionConfirmOpen) {
+      setWargaDemotionConfirmOpen(true);
+      return;
+    }
+
+    await executeSavePengurus();
   };
 
   const handleResetPinPengurus = async (p: PengurusLingkunganRecord) => {
@@ -745,7 +949,7 @@ export function AdminWargaSlide({
                   : 'bg-[#E5EEE3] text-[#243825]'
               }`}
             >
-              {resolvedPengurusList.filter((p) => p.aktif).length}
+              {resolvedPengurusList.filter((p) => p.aktif && !isWargaJabatanOrPermission(p.jabatan, p.permission)).length}
             </span>
           </button>
         </div>
@@ -755,7 +959,7 @@ export function AdminWargaSlide({
             ? excludedPengurusUnitCount > 0
               ? `${excludedPengurusUnitCount} akun unit Pengurus dipisahkan ke tab Pengurus (tetap terhitung dalam ${wargaList.length} total unit IPL).`
               : `Menampilkan akun warga reguler (total unit IPL tetap ${wargaList.length} unit).`
-            : 'Kelola akun Pengurus Lingkungan (Pembina, Ketua, Bendahara, Humas & Seksi Olahraga).'}
+            : 'Kelola kepengurusan lingkungan secara mandiri (Pembina, Ketua, Bendahara, Sekretaris, Humas, Seksi Olahraga & Keamanan).'}
         </p>
       </div>
 
@@ -1482,9 +1686,11 @@ export function AdminWargaSlide({
               filteredPengurus.map((p) => {
                 const hasRealWa = isRealRegisteredPhone(p.no_wa);
                 const cleanWa = hasRealWa ? normalizePhoneNumber(p.no_wa) : '';
-                const isProtected =
-                  p.username.toLowerCase() === 'andriansyah' ||
-                  p.username.toLowerCase() === session.blok_rumah.toLowerCase();
+                const isWargaStatus = isWargaJabatanOrPermission(p.jabatan, p.permission);
+                const isSelf = p.username.toLowerCase() === session.blok_rumah.toLowerCase();
+                const isSoleFullAccess =
+                  isActiveFullAccessPengurus(p) && activeFullAccessPengurusCount <= 1;
+                const isProtected = isSelf || isSoleFullAccess;
 
                 return (
                   <article
@@ -1500,16 +1706,26 @@ export function AdminWargaSlide({
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#243825] text-[#FFFDF8] text-[10px] font-bold whitespace-nowrap">
-                              <ShieldCheck className="w-2.5 h-2.5 text-[#E5EEE3]" />
-                              {p.jabatan}
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold whitespace-nowrap ${
+                                isWargaStatus
+                                  ? 'bg-[#F6F3EA] text-[#5F665D] border border-[#E6E2D6]'
+                                  : 'bg-[#243825] text-[#FFFDF8]'
+                              }`}
+                            >
+                              <ShieldCheck
+                                className={`w-2.5 h-2.5 ${
+                                  isWargaStatus ? 'text-[#6B7168]' : 'text-[#E5EEE3]'
+                                }`}
+                              />
+                              {isWargaStatus ? 'Warga' : p.jabatan}
                             </span>
                             {p.blok_rumah && (
                               <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-[#E5EEE3] border border-[#C6D2BF] font-mono font-bold text-[11px] text-[#243825] whitespace-nowrap">
                                 Blok {formatBlokRumah(p.blok_rumah) || p.blok_rumah}
                               </span>
                             )}
-                            {!p.aktif && (
+                            {(!p.aktif || isWargaStatus) && (
                               <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-semibold">
                                 Nonaktif
                               </span>
@@ -1517,6 +1733,9 @@ export function AdminWargaSlide({
                           </div>
                           <p className="text-sm font-bold text-[#1F2A1E] mt-1">{p.nama}</p>
                           <p className="text-[11px] font-mono text-[#6B7168]">@{p.username}</p>
+                          <p className="text-[11px] text-[#4B5549] mt-0.5">
+                            {getPermissionLabelShort(p)}
+                          </p>
                         </div>
                       </div>
                     </div>
@@ -1631,9 +1850,11 @@ export function AdminWargaSlide({
                     filteredPengurus.map((p) => {
                       const hasRealWa = isRealRegisteredPhone(p.no_wa);
                       const cleanWa = hasRealWa ? normalizePhoneNumber(p.no_wa) : '';
-                      const isProtected =
-                        p.username.toLowerCase() === 'andriansyah' ||
-                        p.username.toLowerCase() === session.blok_rumah.toLowerCase();
+                      const isWargaStatus = isWargaJabatanOrPermission(p.jabatan, p.permission);
+                      const isSelf = p.username.toLowerCase() === session.blok_rumah.toLowerCase();
+                      const isSoleFullAccess =
+                        isActiveFullAccessPengurus(p) && activeFullAccessPengurusCount <= 1;
+                      const isProtected = isSelf || isSoleFullAccess;
 
                       return (
                         <tr key={p.id} className="bg-[#FFFDF8] hover:bg-[#F6F3EA]/80 transition-colors">
@@ -1653,10 +1874,25 @@ export function AdminWargaSlide({
                             </div>
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#243825] text-[#FFFDF8] text-xs font-semibold">
-                              <ShieldCheck className="w-3 h-3 text-[#E5EEE3]" />
-                              {p.jabatan}
-                            </span>
+                            <div className="flex flex-col items-start gap-1">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                                  isWargaStatus
+                                    ? 'bg-[#F6F3EA] text-[#5F665D] border border-[#E6E2D6]'
+                                    : 'bg-[#243825] text-[#FFFDF8]'
+                                }`}
+                              >
+                                <ShieldCheck
+                                  className={`w-3 h-3 ${
+                                    isWargaStatus ? 'text-[#6B7168]' : 'text-[#E5EEE3]'
+                                  }`}
+                                />
+                                {isWargaStatus ? 'Warga' : p.jabatan}
+                              </span>
+                              <span className="text-[11px] text-[#5F665D]">
+                                {getPermissionLabelShort(p)}
+                              </span>
+                            </div>
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
                             {p.blok_rumah ? (
@@ -1680,7 +1916,7 @@ export function AdminWargaSlide({
                             {p.pin_akses}
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
-                            {p.aktif ? (
+                            {p.aktif && !isWargaStatus ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#E5EEE3] border border-[#C6D2BF] text-[#243825] text-xs font-semibold">
                                 Aktif
                               </span>
@@ -2235,206 +2471,295 @@ export function AdminWargaSlide({
       )}
 
       {/* Modal Tambah / Edit Pengurus Lingkungan */}
-      {pengurusModalOpen && (
+      {pengurusModalOpen && (() => {
+        const isWargaStatus = isWargaJabatanOrPermission(pengurusForm.jabatan, pengurusForm.permission);
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-[70] bg-[#182419]/65 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-modal-backdrop"
+            onClick={() => {
+              if (!savingPengurus && !wargaDemotionConfirmOpen) {
+                setPengurusFormError(null);
+                setPengurusModalOpen(false);
+              }
+            }}
+          >
+            <form
+              onSubmit={handleSubmitPengurusForm}
+              className="bg-[#FFFDF8] rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col border border-[#E6E2D6] shadow-2xl overflow-hidden animate-modal-pop"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="shrink-0 px-4 sm:px-5 py-4 border-b border-[#E6E2D6] bg-[#F6F3EA]/70 flex items-center justify-between gap-2">
+                <h3 className="text-sm sm:text-base font-bold text-[#1F2A1E] truncate">
+                  {pengurusForm.id ? `Edit Pengurus — ${pengurusForm.nama}` : 'Tambah Pengurus Lingkungan'}
+                </h3>
+                <button
+                  type="button"
+                  disabled={savingPengurus}
+                  onClick={() => {
+                    setPengurusFormError(null);
+                    setPengurusModalOpen(false);
+                  }}
+                  aria-label="Tutup modal"
+                  className="p-1.5 rounded-full text-[#6B7168] hover:text-[#1F2A1E] hover:bg-[#E5EEE3] cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4">
+                {pengurusFormError && (
+                  <div className="rounded-2xl border border-[#E5B8AC] bg-[#FDF2EF] px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-[#9C422B] leading-relaxed">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#C87058]" />
+                    <span>{pengurusFormError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1B271B] mb-1">
+                      Nama Lengkap Pengurus
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={pengurusForm.nama}
+                      onChange={(e) => {
+                        setPengurusFormError(null);
+                        setPengurusForm({ ...pengurusForm, nama: e.target.value });
+                      }}
+                      placeholder="Contoh: Erlangga"
+                      className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3.5 text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1B271B] mb-1">
+                      Jabatan Lingkungan
+                    </label>
+                    <select
+                      value={pengurusForm.jabatan}
+                      onChange={(e) => handleJabatanChange(e.target.value)}
+                      className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3.5 text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                    >
+                      {JABATAN_PENGURUS_OPTIONS.map((j) => (
+                        <option key={j} value={j}>
+                          {j === 'Warga' ? 'Warga (Warga Biasa / Non-Pengurus)' : j}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1B271B] mb-1">
+                      Username Login Pengurus
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      disabled={Boolean(pengurusForm.id)}
+                      value={pengurusForm.username}
+                      onChange={(e) => {
+                        setPengurusFormError(null);
+                        setPengurusForm({
+                          ...pengurusForm,
+                          username: e.target.value.toLowerCase().replace(/\s+/g, ''),
+                        });
+                      }}
+                      placeholder="Contoh: erlangga"
+                      className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] disabled:bg-[#F6F3EA] px-3.5 text-sm font-mono text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1B271B] mb-1">
+                      Blok / Unit Rumah (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      value={pengurusForm.blok_rumah}
+                      onChange={(e) =>
+                        setPengurusForm({ ...pengurusForm, blok_rumah: e.target.value.toUpperCase() })
+                      }
+                      placeholder="Contoh: B3/7"
+                      className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3.5 text-sm font-mono uppercase text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1B271B] mb-1">
+                      No. WhatsApp Pengurus
+                    </label>
+                    <input
+                      type="tel"
+                      value={pengurusForm.no_wa}
+                      onChange={(e) => setPengurusForm({ ...pengurusForm, no_wa: e.target.value })}
+                      placeholder="Contoh: 0812xxxxxxxx"
+                      className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3.5 text-sm font-mono text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#1B271B] mb-1">
+                      Hak Akses Portal Admin
+                    </label>
+                    <select
+                      value={pengurusForm.permission}
+                      onChange={(e) => handlePermissionChange(e.target.value as AdminPermission)}
+                      className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3.5 text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                    >
+                      <option value="full">Akses Penuh Keuangan &amp; Master</option>
+                      <option value="add_only">Monitor &amp; Pengesahan Ketua</option>
+                      <option value="warga">Warga (Non-Aktif / Tanpa Akses Portal)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                    PIN Akses Pengurus (6 Digit)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={pengurusForm.pin_akses}
+                      onChange={(e) =>
+                        setPengurusForm({
+                          ...pengurusForm,
+                          pin_akses: e.target.value.replace(/\D/g, '').slice(0, 6),
+                        })
+                      }
+                      className="flex-1 min-w-0 min-h-[44px] rounded-xl border border-[#E6E2D6] bg-[#FFFDF8] px-3.5 text-sm font-mono tracking-[0.2em] font-bold focus:border-[#2B3F29] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPengurusForm({ ...pengurusForm, pin_akses: generateRandomPin() })
+                      }
+                      className="shrink-0 min-h-[44px] px-3.5 rounded-xl border border-[#C6D2BF] bg-[#E5EEE3] hover:bg-[#d7e6d4] text-xs font-semibold text-[#243825] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Acak PIN</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label
+                    className={`flex items-center gap-2.5 text-sm ${
+                      isWargaStatus ? 'text-[#8E948A] cursor-not-allowed' : 'text-[#4B5549] cursor-pointer'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isWargaStatus ? false : pengurusForm.aktif}
+                      disabled={isWargaStatus}
+                      onChange={(e) => {
+                        setPengurusFormError(null);
+                        setPengurusForm({ ...pengurusForm, aktif: e.target.checked });
+                      }}
+                      className="w-4 h-4 rounded accent-[#2B3F29] shrink-0 disabled:opacity-60"
+                    />
+                    <span>Akun pengurus aktif &amp; dapat masuk Portal Pengurus</span>
+                  </label>
+
+                  {isWargaStatus && (
+                    <div className="rounded-2xl border border-[#E6D9B8] bg-[#FBF6E9] px-3.5 py-2.5 text-xs text-[#6B5420] leading-relaxed">
+                      Status <span className="font-semibold">Warga</span> otomatis menonaktifkan akses
+                      login Portal Pengurus tanpa menghapus data unit warga dari database warga.
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="shrink-0 px-4 sm:px-5 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] bg-[#F6F3EA]/70 border-t border-[#E6E2D6] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={savingPengurus}
+                  onClick={() => {
+                    setPengurusFormError(null);
+                    setPengurusModalOpen(false);
+                  }}
+                  className="min-h-[42px] px-4 rounded-full border border-[#E6E2D6] bg-[#FFFDF8] text-sm font-semibold text-[#4B5549] cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPengurus}
+                  className="min-h-[42px] px-5 rounded-full bg-[#2B3F29] hover:bg-[#243825] disabled:opacity-50 text-[#FFFDF8] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  {savingPengurus && <LoadingSpinner size="xs" tone="white" />}
+                  <span>{savingPengurus ? 'Menyimpan...' : 'Simpan Pengurus'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
+
+      {/* Dialog Konfirmasi Penurunan Status Pengurus ke Warga */}
+      {wargaDemotionConfirmOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-[70] bg-[#182419]/65 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-modal-backdrop"
-          onClick={() => !savingPengurus && setPengurusModalOpen(false)}
+          className="fixed inset-0 z-[75] bg-[#182419]/70 backdrop-blur-sm flex items-center justify-center p-4 animate-modal-backdrop"
+          onClick={() => !savingPengurus && setWargaDemotionConfirmOpen(false)}
         >
-          <form
-            onSubmit={handleSubmitPengurusForm}
-            className="bg-[#FFFDF8] rounded-t-3xl sm:rounded-3xl max-w-lg w-full max-h-[90dvh] flex flex-col border border-[#E6E2D6] shadow-2xl overflow-hidden animate-modal-pop"
+          <div
+            className="bg-[#FFFDF8] rounded-3xl max-w-md w-full border border-[#E6E2D6] shadow-2xl overflow-hidden animate-modal-pop"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="shrink-0 px-4 sm:px-5 py-4 border-b border-[#E6E2D6] bg-[#F6F3EA]/70 flex items-center justify-between gap-2">
-              <h3 className="text-sm sm:text-base font-bold text-[#1F2A1E] truncate">
-                {pengurusForm.id ? `Edit Pengurus — ${pengurusForm.nama}` : 'Tambah Pengurus Lingkungan'}
-              </h3>
+            <div className="p-5">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-[#FBF6E9] border border-[#E6D9B8] flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5 text-[#9C6B1E]" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-[#1F2A1E]">
+                    Ubah Status ke Warga?
+                  </h3>
+                  <p className="text-sm text-[#5F665D] mt-1.5 leading-relaxed">
+                    Mengubah status{' '}
+                    <span className="font-semibold text-[#1F2A1E]">
+                      {pengurusForm.nama || pengurusForm.username}
+                    </span>{' '}
+                    ke <span className="font-semibold text-[#1F2A1E]">Warga</span> akan otomatis
+                    mencabut akses masuk ke Portal Pengurus. Data warga tetap tersimpan aman di
+                    database warga.
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div className="px-5 py-4 bg-[#F6F3EA]/70 border-t border-[#E6E2D6] flex items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={savingPengurus}
-                onClick={() => setPengurusModalOpen(false)}
-                aria-label="Tutup modal"
-                className="p-1.5 rounded-full text-[#6B7168] hover:text-[#1F2A1E] hover:bg-[#E5EEE3] cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-[#1B271B] mb-1">
-                    Nama Lengkap Pengurus
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={pengurusForm.nama}
-                    onChange={(e) => setPengurusForm({ ...pengurusForm, nama: e.target.value })}
-                    placeholder="Contoh: Erlangga"
-                    className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3.5 text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#1B271B] mb-1">
-                    Jabatan Lingkungan
-                  </label>
-                  <select
-                    value={pengurusForm.jabatan}
-                    onChange={(e) =>
-                      setPengurusForm({
-                        ...pengurusForm,
-                        jabatan: e.target.value,
-                        permission: e.target.value === 'Bendahara' ? 'full' : pengurusForm.permission,
-                      })
-                    }
-                    className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3.5 text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
-                  >
-                    {JABATAN_PENGURUS_OPTIONS.map((j) => (
-                      <option key={j} value={j}>
-                        {j}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-[#1B271B] mb-1">
-                    Username Login Pengurus
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    disabled={Boolean(pengurusForm.id)}
-                    value={pengurusForm.username}
-                    onChange={(e) =>
-                      setPengurusForm({
-                        ...pengurusForm,
-                        username: e.target.value.toLowerCase().replace(/\s+/g, ''),
-                      })
-                    }
-                    placeholder="Contoh: erlangga"
-                    className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] disabled:bg-[#F6F3EA] px-3.5 text-sm font-mono text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#1B271B] mb-1">
-                    Blok / Unit Rumah (Opsional)
-                  </label>
-                  <input
-                    type="text"
-                    value={pengurusForm.blok_rumah}
-                    onChange={(e) =>
-                      setPengurusForm({ ...pengurusForm, blok_rumah: e.target.value.toUpperCase() })
-                    }
-                    placeholder="Contoh: B3/7"
-                    className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3.5 text-sm font-mono uppercase text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-[#1B271B] mb-1">
-                    No. WhatsApp Pengurus
-                  </label>
-                  <input
-                    type="tel"
-                    value={pengurusForm.no_wa}
-                    onChange={(e) => setPengurusForm({ ...pengurusForm, no_wa: e.target.value })}
-                    placeholder="Contoh: 0812xxxxxxxx"
-                    className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3.5 text-sm font-mono text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#1B271B] mb-1">
-                    Hak Akses Portal Admin
-                  </label>
-                  <select
-                    value={pengurusForm.permission}
-                    onChange={(e) =>
-                      setPengurusForm({
-                        ...pengurusForm,
-                        permission: e.target.value as AdminPermission,
-                      })
-                    }
-                    className="w-full min-h-[44px] rounded-2xl border border-[#C6D2BF] bg-[#FFFDF8] px-3.5 text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
-                  >
-                    <option value="add_only">Pengurus (Monitor &amp; Pengesahan Ketua)</option>
-                    <option value="full">Bendahara (Akses Penuh Keuangan &amp; Master)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-                  PIN Akses Pengurus (6 Digit)
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    required
-                    value={pengurusForm.pin_akses}
-                    onChange={(e) =>
-                      setPengurusForm({
-                        ...pengurusForm,
-                        pin_akses: e.target.value.replace(/\D/g, '').slice(0, 6),
-                      })
-                    }
-                    className="flex-1 min-w-0 min-h-[44px] rounded-xl border border-[#E6E2D6] bg-[#FFFDF8] px-3.5 text-sm font-mono tracking-[0.2em] font-bold focus:border-[#2B3F29] focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPengurusForm({ ...pengurusForm, pin_akses: generateRandomPin() })
-                    }
-                    className="shrink-0 min-h-[44px] px-3.5 rounded-xl border border-[#C6D2BF] bg-[#E5EEE3] hover:bg-[#d7e6d4] text-xs font-semibold text-[#243825] inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Acak PIN</span>
-                  </button>
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2.5 text-sm text-[#4B5549] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={pengurusForm.aktif}
-                  onChange={(e) => setPengurusForm({ ...pengurusForm, aktif: e.target.checked })}
-                  className="w-4 h-4 rounded accent-[#2B3F29] shrink-0"
-                />
-                <span>Akun pengurus aktif &amp; dapat masuk Portal Pengurus</span>
-              </label>
-            </div>
-
-            <div className="shrink-0 px-4 sm:px-5 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] bg-[#F6F3EA]/70 border-t border-[#E6E2D6] flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={savingPengurus}
-                onClick={() => setPengurusModalOpen(false)}
+                onClick={() => setWargaDemotionConfirmOpen(false)}
                 className="min-h-[42px] px-4 rounded-full border border-[#E6E2D6] bg-[#FFFDF8] text-sm font-semibold text-[#4B5549] cursor-pointer"
               >
                 Batal
               </button>
               <button
-                type="submit"
+                type="button"
                 disabled={savingPengurus}
-                className="min-h-[42px] px-5 rounded-full bg-[#2B3F29] hover:bg-[#243825] disabled:opacity-50 text-[#FFFDF8] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+                onClick={() => void executeSavePengurus()}
+                className="min-h-[42px] px-5 rounded-full bg-[#2B3F29] hover:bg-[#243825] disabled:opacity-60 text-[#FFFDF8] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
               >
                 {savingPengurus && <LoadingSpinner size="xs" tone="white" />}
-                <span>{savingPengurus ? 'Menyimpan...' : 'Simpan Pengurus'}</span>
+                <span>{savingPengurus ? 'Menyimpan...' : 'Ya, Ubah ke Warga'}</span>
               </button>
             </div>
-          </form>
+          </div>
         </div>
       )}
 

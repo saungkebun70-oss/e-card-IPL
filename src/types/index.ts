@@ -5,9 +5,25 @@ export type AdminJabatan =
   | 'Bendahara'
   | 'Humas'
   | 'Seksi Olahraga'
-  | 'Pembina';
+  | 'Pembina'
+  | 'Sekretaris'
+  | 'Keamanan'
+  | 'Warga';
 
-export type AdminPermission = 'full' | 'add_only';
+export type AdminPermission = 'full' | 'add_only' | 'warga';
+
+export function isSuperAdminRoleString(value?: string | null): boolean {
+  const normalized = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+  return (
+    normalized === 'superadmin' ||
+    normalized === 'superadministrator' ||
+    normalized === 'developer' ||
+    normalized === 'devconsole'
+  );
+}
 
 export type StatusHunian = 'Tetap' | 'Kontrak' | 'Kosong';
 
@@ -126,13 +142,19 @@ export interface SessionUser {
 }
 
 export function isBendaharaFullAccess(session?: SessionUser | null): boolean {
-  return session?.role === 'admin' && session.admin_permission === 'full';
+  return (
+    session?.role === 'admin' &&
+    session.is_active_pengurus !== false &&
+    session.admin_permission === 'full'
+  );
 }
 
 export function isBendaharaOnly(session?: SessionUser | null): boolean {
   return (
     session?.role === 'admin' &&
-    (session.jabatan === 'Bendahara' || session.admin_permission === 'full')
+    session.is_active_pengurus !== false &&
+    (session.admin_permission === 'full' ||
+      (session.admin_permission === undefined && session.jabatan === 'Bendahara'))
   );
 }
 

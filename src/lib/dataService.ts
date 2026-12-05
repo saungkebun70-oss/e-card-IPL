@@ -5,6 +5,7 @@ import {
   isBendaharaOnly,
   isKetuaRole,
   isOccupantNameEmpty,
+  isSuperAdminRoleString,
   NOMINAL_IPL_STANDAR,
   resolveOccupancyStatus,
   SEED_PETUGAS_KEAMANAN,
@@ -53,6 +54,7 @@ import {
   hasSettingModulePermission,
   validateLoginAccountStatus,
 } from './centralSettingsService';
+import { syncPengurusToWargaStatus } from './centralSettingsPermissions';
 import {
   buildWargaBotActivationMessage,
   canonicalizeBlokKey,
@@ -930,15 +932,31 @@ export async function loginAdminAccount(
         return { error: 'Akun ini tidak memiliki hak akses Pengurus / Admin.' };
       }
 
+      const rawRowJabatan = String(row.jabatan || '').trim();
+      const rawRowPerm = String(row.admin_permission || '').trim().toLowerCase();
+      if (
+        row.aktif === false ||
+        row.is_active_pengurus === false ||
+        rawRowJabatan.toLowerCase() === 'warga' ||
+        rawRowPerm === 'warga'
+      ) {
+        return {
+          error:
+            'Akses Portal Pengurus untuk akun ini telah dicabut (status Warga / Nonaktif). Silakan masuk melalui Portal Warga.',
+        };
+      }
+
       const pengurusMeta = SUSUNAN_PENGURUS.find(
         (p) => p.username.toLowerCase() === row.blok_rumah?.toString().toLowerCase()
       );
       const resolvedJabatan =
-        (row.jabatan as AdminJabatan | undefined) || pengurusMeta?.jabatan || 'Bendahara';
+        (rawRowJabatan as AdminJabatan | undefined) || pengurusMeta?.jabatan || 'Humas';
       const resolvedPerm: AdminPermission =
-        (row.admin_permission as AdminPermission | undefined) ||
-        pengurusMeta?.permission ||
-        (resolvedJabatan === 'Bendahara' ? 'full' : 'add_only');
+        rawRowPerm === 'full'
+          ? 'full'
+          : rawRowPerm === 'add_only'
+            ? 'add_only'
+            : pengurusMeta?.permission || 'add_only';
 
       const resolvedAdminAvatar =
         (typeof row.avatar_url === 'string' && row.avatar_url.trim()) ||
@@ -969,7 +987,7 @@ export async function loginAdminAccount(
         entity: 'auth',
         entity_id: session.blok_rumah,
         summary: `Login Pengurus berhasil (${resolvedJabatan} — ${
-          resolvedPerm === 'full' ? 'Akses Penuh' : 'Tambah Data'
+          resolvedPerm === 'full' ? 'Akses Penuh Keuangan & Master' : 'Monitor & Pengesahan Ketua'
         }) untuk ${session.nama_warga} [${session.blok_rumah}].`,
       });
       return { data: session };
@@ -999,12 +1017,26 @@ export async function loginAdminAccount(
     STORAGE_KEYS.PENGURUS_LINGKUNGAN,
     []
   );
-  const matchedStoredPengurus = storedPengurus.find((acc) => {
-    if (!acc.aktif) return false;
-    const uname = acc.username.trim().toLowerCase();
-    const effectivePin = pinOverrides[uname] || acc.pin_akses;
-    return uname === cleanUsername && effectivePin === cleanPin;
-  });
+  const existingStoredByUsername = storedPengurus.find(
+    (acc) => acc.username.trim().toLowerCase() === cleanUsername
+  );
+  if (
+    existingStoredByUsername &&
+    (!existingStoredByUsername.aktif ||
+      existingStoredByUsername.jabatan.trim().toLowerCase() === 'warga' ||
+      existingStoredByUsername.permission === 'warga')
+  ) {
+    return {
+      error:
+        'Akses Portal Pengurus untuk akun ini telah dinonaktifkan (status Warga / Nonaktif). Silakan masuk melalui Portal Warga.',
+    };
+  }
+
+  const matchedStoredPengurus =
+    existingStoredByUsername &&
+    (pinOverrides[cleanUsername] || existingStoredByUsername.pin_akses) === cleanPin
+      ? existingStoredByUsername
+      : undefined;
 
   const matchedAdmin =
     matchedStoredPengurus
@@ -1014,10 +1046,12 @@ export async function loginAdminAccount(
           jabatan: (matchedStoredPengurus.jabatan || 'Humas') as AdminJabatan,
           permission: matchedStoredPengurus.permission,
         }
-      : LOCAL_ADMIN_ACCOUNTS.find((acc) => {
-          const effectivePin = pinOverrides[acc.username] || acc.pin;
-          return acc.username === cleanUsername && effectivePin === cleanPin;
-        });
+      : !existingStoredByUsername
+        ? LOCAL_ADMIN_ACCOUNTS.find((acc) => {
+            const effectivePin = pinOverrides[acc.username] || acc.pin;
+            return acc.username === cleanUsername && effectivePin === cleanPin;
+          })
+        : undefined;
   if (!matchedAdmin) {
     const lockErr = registerLocalFailedAttempt(attemptKey);
     await recordAuditLog({
@@ -2135,6 +2169,38 @@ function buildDefaultPengurusSeedRecords(
   });
 }
 
+function isSuperAdminPengurusItem(item: {
+  username?: string | null;
+  jabatan?: string | null;
+  nama?: string | null;
+}): boolean {
+  return (
+    isSuperAdminRoleString(item.username) ||
+    isSuperAdminRoleString(item.jabatan) ||
+    isSuperAdminRoleString(item.nama)
+  );
+}
+
+function isActiveFullAccessPengurusRecord(item: PengurusLingkunganRecord): boolean {
+  if (isSuperAdminPengurusItem(item)) return false;
+  if (!item.aktif) return false;
+  if (item.jabatan.trim().toLowerCase() === 'warga') return false;
+  return item.permission === 'full';
+}
+
+function normalizePengurusPermissionFromRow(
+  rawPermission: unknown,
+  rawJabatan: unknown,
+  aktif: boolean
+): AdminPermission {
+  const j = String(rawJabatan || '').trim().toLowerCase();
+  const p = String(rawPermission || '').trim().toLowerCase();
+  if (j === 'warga' || p === 'warga') return 'warga';
+  if (p === 'full') return 'full';
+  if (!aktif && j === 'warga') return 'warga';
+  return 'add_only';
+}
+
 function mergePengurusRecords(
   seedRecords: PengurusLingkunganRecord[],
   extraRecords: PengurusLingkunganRecord[],
@@ -2142,16 +2208,30 @@ function mergePengurusRecords(
 ): PengurusLingkunganRecord[] {
   const byUsername = new Map<string, PengurusLingkunganRecord>();
   for (const s of seedRecords) {
+    if (isSuperAdminPengurusItem(s)) continue;
     byUsername.set(s.username.trim().toLowerCase(), s);
   }
   for (const item of extraRecords) {
+    if (isSuperAdminPengurusItem(item)) continue;
     const key = item.username.trim().toLowerCase();
     if (!key) continue;
     const prev = byUsername.get(key);
+    const resolvedJabatan = item.jabatan || prev?.jabatan || 'Humas';
+    const isWargaStatus =
+      resolvedJabatan.trim().toLowerCase() === 'warga' || item.permission === 'warga';
+    const resolvedAktif = isWargaStatus ? false : item.aktif;
+    const resolvedPerm: AdminPermission = isWargaStatus
+      ? 'warga'
+      : item.permission === 'full'
+        ? 'full'
+        : 'add_only';
     byUsername.set(key, {
       ...(prev || {}),
       ...item,
       id: item.id || prev?.id || `pengurus-${key}`,
+      jabatan: isWargaStatus ? 'Warga' : resolvedJabatan,
+      permission: resolvedPerm,
+      aktif: resolvedAktif,
       blok_rumah: item.blok_rumah ?? prev?.blok_rumah ?? null,
       no_wa: item.no_wa || prev?.no_wa || '',
       pin_akses: canRevealPin
@@ -2163,7 +2243,7 @@ function mergePengurusRecords(
       is_default: prev?.is_default ?? item.is_default ?? false,
     });
   }
-  return Array.from(byUsername.values());
+  return Array.from(byUsername.values()).filter((item) => !isSuperAdminPengurusItem(item));
 }
 
 export async function fetchPengurusLingkunganAdmin(
@@ -2179,10 +2259,12 @@ export async function fetchPengurusLingkunganAdmin(
     );
 
   if (isSimulationMode(session)) {
-    return readSimData().pengurusList.map((p) => ({
-      ...p,
-      pin_akses: canRevealPin ? p.pin_akses : '••••••',
-    }));
+    return readSimData()
+      .pengurusList.filter((p) => !isSuperAdminPengurusItem(p))
+      .map((p) => ({
+        ...p,
+        pin_akses: canRevealPin ? p.pin_akses : '••••••',
+      }));
   }
 
   const seedRecords = buildDefaultPengurusSeedRecords(canRevealPin, dbAdminRows);
@@ -2197,27 +2279,40 @@ export async function fetchPengurusLingkunganAdmin(
         .order('created_at', { ascending: true });
 
       if (!error && Array.isArray(data) && data.length > 0) {
-        const remoteRows: PengurusLingkunganRecord[] = (data as Record<string, unknown>[]).map((r) => {
-          const uname = String(r.username || '').trim().toLowerCase();
-          return {
-            id: String(r.id || `pengurus-${uname}`),
-            nama: String(r.nama || ''),
-            jabatan: String(r.jabatan || 'Humas'),
-            username: uname,
-            blok_rumah: typeof r.blok_rumah === 'string' && r.blok_rumah.trim() ? r.blok_rumah.trim() : null,
-            no_wa: String(r.no_wa || ''),
-            pin_akses: canRevealPin ? String(r.pin_akses || '123456') : '••••••',
-            permission: r.permission === 'full' ? 'full' : 'add_only',
-            avatar_url:
-              (typeof r.avatar_url === 'string' && r.avatar_url.trim()) ||
-              getCachedAvatarUrl('admin', uname) ||
-              null,
-            aktif: typeof r.aktif === 'boolean' ? r.aktif : true,
-            is_default: Boolean(r.is_default),
-            created_at: typeof r.created_at === 'string' ? r.created_at : undefined,
-            updated_at: typeof r.updated_at === 'string' ? r.updated_at : undefined,
-          };
-        });
+        const remoteRows: PengurusLingkunganRecord[] = (data as Record<string, unknown>[])
+          .map((r) => {
+            const uname = String(r.username || '').trim().toLowerCase();
+            const jabatanStr = String(r.jabatan || 'Humas').trim() || 'Humas';
+            const rawAktif = typeof r.aktif === 'boolean' ? r.aktif : true;
+            const resolvedPerm = normalizePengurusPermissionFromRow(
+              r.permission,
+              jabatanStr,
+              rawAktif
+            );
+            const isWargaStatus = resolvedPerm === 'warga' || jabatanStr.toLowerCase() === 'warga';
+            return {
+              id: String(r.id || `pengurus-${uname}`),
+              nama: String(r.nama || ''),
+              jabatan: isWargaStatus ? 'Warga' : jabatanStr,
+              username: uname,
+              blok_rumah:
+                typeof r.blok_rumah === 'string' && r.blok_rumah.trim()
+                  ? r.blok_rumah.trim()
+                  : null,
+              no_wa: String(r.no_wa || ''),
+              pin_akses: canRevealPin ? String(r.pin_akses || '123456') : '••••••',
+              permission: resolvedPerm,
+              avatar_url:
+                (typeof r.avatar_url === 'string' && r.avatar_url.trim()) ||
+                getCachedAvatarUrl('admin', uname) ||
+                null,
+              aktif: isWargaStatus ? false : rawAktif,
+              is_default: Boolean(r.is_default),
+              created_at: typeof r.created_at === 'string' ? r.created_at : undefined,
+              updated_at: typeof r.updated_at === 'string' ? r.updated_at : undefined,
+            };
+          })
+          .filter((item) => !isSuperAdminPengurusItem(item));
         const merged = mergePengurusRecords(seedRecords, [...localStored, ...remoteRows], canRevealPin);
         return merged;
       }
@@ -2245,12 +2340,13 @@ export async function savePengurusLingkunganAdmin(
 ): Promise<ServiceResult<PengurusLingkunganRecord>> {
   if (!isBendaharaFullAccess(session)) {
     return {
-      error: 'Akses ditolak: pengelolaan akun Pengurus Lingkungan khusus Bendahara.',
+      error:
+        'Akses ditolak: pengelolaan jabatan & hak akses pengurus hanya diizinkan untuk pengurus aktif dengan level "Akses Penuh Keuangan & Master".',
     };
   }
 
   const cleanNama = payload.nama.trim();
-  const cleanJabatan = payload.jabatan.trim();
+  const cleanJabatanRaw = payload.jabatan.trim();
   const cleanUsername = payload.username.trim().toLowerCase().replace(/\s+/g, '');
   const cleanBlok = payload.blok_rumah?.trim()
     ? normalizeBlok(payload.blok_rumah.trim())
@@ -2259,9 +2355,19 @@ export async function savePengurusLingkunganAdmin(
   const cleanPin = payload.pin_akses.trim();
 
   if (!cleanNama) return { error: 'Nama pengurus wajib diisi.' };
-  if (!cleanJabatan) return { error: 'Jabatan pengurus wajib dipilih/diisi.' };
+  if (!cleanJabatanRaw) return { error: 'Jabatan lingkungan wajib dipilih/diisi.' };
   if (!cleanUsername || cleanUsername.length < 3) {
     return { error: 'Username pengurus minimal 3 karakter tanpa spasi.' };
+  }
+  if (
+    isSuperAdminRoleString(cleanJabatanRaw) ||
+    isSuperAdminRoleString(cleanUsername) ||
+    isSuperAdminRoleString(cleanNama)
+  ) {
+    return {
+      error:
+        'Peran Superadmin berada di luar struktur kepengurusan lingkungan dan tidak dapat didaftarkan di manajemen pengurus.',
+    };
   }
   if (!/^\d{6}$/.test(cleanPin)) {
     return { error: 'PIN akses pengurus harus terdiri dari 6 digit angka.' };
@@ -2269,6 +2375,16 @@ export async function savePengurusLingkunganAdmin(
   if (cleanWa && (cleanWa.length < 10 || cleanWa.length > 15 || !cleanWa.startsWith('62'))) {
     return { error: 'Format No. WhatsApp tidak valid (contoh: 0812xxxxxxxx).' };
   }
+
+  const isDemotedToWarga =
+    cleanJabatanRaw.toLowerCase() === 'warga' || payload.permission === 'warga';
+  const effectiveJabatan = isDemotedToWarga ? 'Warga' : cleanJabatanRaw;
+  const effectivePermission: AdminPermission = isDemotedToWarga
+    ? 'warga'
+    : payload.permission === 'full'
+      ? 'full'
+      : 'add_only';
+  const effectiveAktif = isDemotedToWarga ? false : (payload.aktif ?? true);
 
   const nowIso = new Date().toISOString();
   const existingLocal = await fetchPengurusLingkunganAdmin(session);
@@ -2286,31 +2402,56 @@ export async function savePengurusLingkunganAdmin(
   const recordToSave: PengurusLingkunganRecord = {
     id: payload.id || `pengurus-${cleanUsername}-${Date.now()}`,
     nama: cleanNama,
-    jabatan: cleanJabatan,
+    jabatan: effectiveJabatan,
     username: cleanUsername,
     blok_rumah: cleanBlok,
     no_wa: cleanWa,
     pin_akses: cleanPin,
-    permission: payload.permission === 'full' ? 'full' : 'add_only',
-    aktif: payload.aktif ?? true,
+    permission: effectivePermission,
+    aktif: effectiveAktif,
     avatar_url: getCachedAvatarUrl('admin', cleanUsername) || null,
     updated_at: nowIso,
     created_at: nowIso,
   };
+
+  // Validasi mandiri: minimal harus selalu tersisa 1 pengurus aktif dengan "Akses Penuh Keuangan & Master"
+  const simulatedAfterSave = existingLocal.some(
+    (p) => p.id === payload.id || p.username.trim().toLowerCase() === cleanUsername
+  )
+    ? existingLocal.map((p) =>
+        p.id === payload.id || p.username.trim().toLowerCase() === cleanUsername
+          ? { ...p, ...recordToSave }
+          : p
+      )
+    : [...existingLocal, recordToSave];
+
+  const remainingActiveFullCount = simulatedAfterSave.filter((p) =>
+    isActiveFullAccessPengurusRecord(p)
+  ).length;
+  if (remainingActiveFullCount < 1) {
+    return {
+      error:
+        'Minimal harus tersisa 1 pengurus aktif dengan level "Akses Penuh Keuangan & Master". Berikan Akses Penuh ke pengurus lain terlebih dahulu sebelum mengubah hak akses atau menonaktifkan akun ini.',
+    };
+  }
 
   const supabase = getSupabaseClient(session);
   if (supabase && isSupabaseConfigured()) {
     try {
       const dbPayload = {
         nama: cleanNama,
-        jabatan: cleanJabatan,
+        jabatan: effectiveJabatan,
         username: cleanUsername,
         blok_rumah: cleanBlok,
         no_wa: cleanWa,
         pin_akses: cleanPin,
-        permission: recordToSave.permission,
-        aktif: recordToSave.aktif,
+        permission: effectivePermission,
+        aktif: effectiveAktif,
         updated_at: nowIso,
+      };
+      const dbPayloadCompat = {
+        ...dbPayload,
+        permission: effectivePermission === 'warga' ? 'add_only' : effectivePermission,
       };
 
       const isUuid = Boolean(
@@ -2325,7 +2466,17 @@ export async function savePengurusLingkunganAdmin(
           .eq('id', payload.id)
           .select()
           .maybeSingle();
-        if (!error && data) {
+        if (error && effectivePermission === 'warga') {
+          const fallbackRes = await supabase
+            .from('pengurus_lingkungan')
+            .update(dbPayloadCompat)
+            .eq('id', payload.id)
+            .select()
+            .maybeSingle();
+          if (!fallbackRes.error && fallbackRes.data) {
+            recordToSave.id = String((fallbackRes.data as Record<string, unknown>).id || recordToSave.id);
+          }
+        } else if (!error && data) {
           recordToSave.id = String((data as Record<string, unknown>).id || recordToSave.id);
         }
       } else {
@@ -2334,27 +2485,53 @@ export async function savePengurusLingkunganAdmin(
           .upsert({ ...dbPayload, created_at: nowIso }, { onConflict: 'username' })
           .select()
           .maybeSingle();
-        if (!error && data) {
+        if (error && effectivePermission === 'warga') {
+          const fallbackRes = await supabase
+            .from('pengurus_lingkungan')
+            .upsert({ ...dbPayloadCompat, created_at: nowIso }, { onConflict: 'username' })
+            .select()
+            .maybeSingle();
+          if (!fallbackRes.error && fallbackRes.data) {
+            recordToSave.id = String((fallbackRes.data as Record<string, unknown>).id || recordToSave.id);
+          }
+        } else if (!error && data) {
           recordToSave.id = String((data as Record<string, unknown>).id || recordToSave.id);
         }
       }
 
-      // Sinkronkan juga ke users_warga role='admin' agar login & kontak WA selalu cocok
+      // Sinkronkan juga ke users_warga role='admin' tanpa menghapus data warga pada unit rumahnya
       await supabase
         .from('users_warga')
         .update({
           nama_warga: cleanNama,
           no_wa: cleanWa || '6281200000000',
           pin_akses: cleanPin,
-          jabatan: cleanJabatan,
-          admin_permission: recordToSave.permission,
-          aktif: recordToSave.aktif,
+          jabatan: effectiveJabatan,
+          admin_permission: effectivePermission === 'warga' ? null : effectivePermission,
+          aktif: effectiveAktif,
         })
         .eq('blok_rumah', cleanUsername)
         .eq('role', 'admin');
     } catch {
       // Tetap lanjut simpan lokal bila tabel pengurus_lingkungan belum dibuat di Supabase
     }
+  }
+
+  // Sinkronkan status Pengurus <-> Warga agar saat diubah ke Warga, akses Portal Pengurus dicabut
+  // namun data warga & akun unit warga tetap aman dan aktif di Portal Warga
+  try {
+    await syncPengurusToWargaStatus({
+      session,
+      targetIdentifier: cleanUsername,
+      isActivePengurus: effectiveAktif && !isDemotedToWarga,
+      reason: isDemotedToWarga
+        ? 'Masa kepengurusan selesai / status diubah menjadi Warga'
+        : effectiveAktif
+          ? `Pembaruan jabatan pengurus (${effectiveJabatan})`
+          : 'Akun pengurus dinonaktifkan',
+    });
+  } catch {
+    // Jangan blokir penyimpanan utama bila sinkronisasi sekunder tidak tersedia di lokal
   }
 
   // Simpan ke local storage & PIN override agar langsung aktif pada UI & fallback login
@@ -2385,10 +2562,18 @@ export async function savePengurusLingkunganAdmin(
 
   await recordAuditLog({
     session,
-    action: payload.id ? 'UPDATE_PENGURUS' : 'CREATE_PENGURUS',
+    action: isDemotedToWarga
+      ? 'DEMOTE_PENGURUS_TO_WARGA'
+      : payload.id
+        ? 'UPDATE_PENGURUS'
+        : 'CREATE_PENGURUS',
     entity: 'pengurus_lingkungan',
     entity_id: recordToSave.id,
-    summary: `${payload.id ? 'Memperbarui' : 'Menambahkan'} akun Pengurus Lingkungan: ${cleanNama} (${cleanJabatan}, username: ${cleanUsername}${cleanBlok ? `, unit ${cleanBlok}` : ''}).`,
+    summary: isDemotedToWarga
+      ? `Mengubah status ${cleanNama} (${cleanUsername}) menjadi Warga dan mencabut akses Portal Pengurus (data warga tetap aman).`
+      : `${payload.id ? 'Memperbarui' : 'Menambahkan'} akun Pengurus Lingkungan: ${cleanNama} (${effectiveJabatan}, akses: ${
+          effectivePermission === 'full' ? 'Akses Penuh Keuangan & Master' : 'Monitor & Pengesahan Ketua'
+        }, username: ${cleanUsername}${cleanBlok ? `, unit ${cleanBlok}` : ''}).`,
   });
 
   return { data: recordToSave };
@@ -2399,7 +2584,10 @@ export async function resetPinPengurusAdmin(
   pengurus: PengurusLingkunganRecord
 ): Promise<ServiceResult<PengurusLingkunganRecord>> {
   if (!isBendaharaFullAccess(session)) {
-    return { error: 'Akses ditolak: reset PIN pengurus khusus Bendahara.' };
+    return {
+      error:
+        'Akses ditolak: reset PIN pengurus hanya diizinkan untuk pengurus aktif dengan level "Akses Penuh Keuangan & Master".',
+    };
   }
   const newPin = generateRandomPin();
   return savePengurusLingkunganAdmin(session, {
@@ -2420,11 +2608,27 @@ export async function deletePengurusLingkunganAdmin(
   pengurus: PengurusLingkunganRecord
 ): Promise<ServiceResult<boolean>> {
   if (!isBendaharaFullAccess(session)) {
-    return { error: 'Akses ditolak: penghapusan pengurus khusus Bendahara.' };
+    return {
+      error:
+        'Akses ditolak: penghapusan pengurus hanya diizinkan untuk pengurus aktif dengan level "Akses Penuh Keuangan & Master".',
+    };
   }
   const uname = pengurus.username.trim().toLowerCase();
-  if (uname === 'andriansyah' || uname === 'admin' || uname === session.blok_rumah.trim().toLowerCase()) {
-    return { error: 'Akun Bendahara utama atau akun yang sedang login tidak dapat dihapus.' };
+  if (uname === session.blok_rumah.trim().toLowerCase()) {
+    return { error: 'Akun pengurus yang sedang login tidak dapat dihapus secara langsung.' };
+  }
+
+  // Pastikan setelah penghapusan minimal masih tersisa 1 pengurus aktif dengan Akses Penuh
+  const existingLocal = await fetchPengurusLingkunganAdmin(session);
+  const remainingActiveFullCount = existingLocal.filter(
+    (p) =>
+      p.username.trim().toLowerCase() !== uname && isActiveFullAccessPengurusRecord(p)
+  ).length;
+  if (remainingActiveFullCount < 1) {
+    return {
+      error:
+        'Tidak dapat menghapus satu-satunya pengurus aktif dengan level "Akses Penuh Keuangan & Master". Berikan Akses Penuh ke pengurus lain terlebih dahulu.',
+    };
   }
 
   const supabase = getSupabaseClient(session);
@@ -2433,7 +2637,7 @@ export async function deletePengurusLingkunganAdmin(
       await supabase.from('pengurus_lingkungan').delete().eq('username', uname);
       await supabase
         .from('users_warga')
-        .update({ aktif: false })
+        .update({ aktif: false, admin_permission: null })
         .eq('blok_rumah', uname)
         .eq('role', 'admin');
     } catch {
@@ -2444,7 +2648,12 @@ export async function deletePengurusLingkunganAdmin(
   const rawStored = readLocal<PengurusLingkunganRecord[]>(STORAGE_KEYS.PENGURUS_LINGKUNGAN, []);
   const isDefaultSeed = SUSUNAN_PENGURUS.some((s) => s.username.toLowerCase() === uname);
   if (isDefaultSeed) {
-    const deactivated: PengurusLingkunganRecord = { ...pengurus, aktif: false };
+    const deactivated: PengurusLingkunganRecord = {
+      ...pengurus,
+      jabatan: 'Warga',
+      permission: 'warga',
+      aktif: false,
+    };
     const nextStored = rawStored.some((p) => p.username.toLowerCase() === uname)
       ? rawStored.map((p) => (p.username.toLowerCase() === uname ? deactivated : p))
       : [...rawStored, deactivated];
@@ -2454,6 +2663,17 @@ export async function deletePengurusLingkunganAdmin(
       STORAGE_KEYS.PENGURUS_LINGKUNGAN,
       rawStored.filter((p) => p.username.toLowerCase() !== uname)
     );
+  }
+
+  try {
+    await syncPengurusToWargaStatus({
+      session,
+      targetIdentifier: uname,
+      isActivePengurus: false,
+      reason: 'Akun pengurus dinonaktifkan/dihapus oleh pengurus akses penuh',
+    });
+  } catch {
+    // Abaikan jika fallback lokal
   }
 
   await recordAuditLog({
