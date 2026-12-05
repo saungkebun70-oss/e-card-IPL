@@ -54,7 +54,7 @@ interface ServerLicenseStorePayload {
 }
 
 const DEFAULT_LOCK_MESSAGE =
-  'Aplikasi sedang dalam pemeliharaan atau dinonaktifkan sementara oleh pengelola sistem.';
+  'Akses aplikasi sedang dikunci. Masukkan key aktivasi dari developer untuk membuka akses.';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const LICENSE_STORE_FILE = path.resolve(DATA_DIR, 'license-store.json');

@@ -140,7 +140,7 @@ export function SuperAdminConsolePage({
       setSystemConfig(cfg);
       setLockMessageInput(
         cfg.lock_message ||
-          'Aplikasi sedang dalam pemeliharaan atau dinonaktifkan sementara oleh pengelola sistem.'
+          'Akses aplikasi sedang dikunci. Masukkan key aktivasi dari developer untuk membuka akses.'
       );
       setTrialExpiryInput(toDatetimeLocalValue(cfg.trial_expires_at));
       setLicenses(nextLicenses);
@@ -1298,7 +1298,7 @@ export function SuperAdminConsolePage({
                 maxLength={280}
                 value={lockMessageInput}
                 onChange={(e) => setLockMessageInput(e.target.value)}
-                placeholder="Contoh: Sistem sedang dalam pemeliharaan rutin. Silakan kembali pukul 22.00 WIB."
+                placeholder="Contoh: Akses aplikasi sedang dikunci. Masukkan key aktivasi dari developer untuk membuka akses."
                 className="w-full p-3.5 rounded-2xl border border-[#D9D4C5] bg-[#FFFDF8] text-sm text-[#1B271B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2B3F29] resize-none"
               />
             </div>

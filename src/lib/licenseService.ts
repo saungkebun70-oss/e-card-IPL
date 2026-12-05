@@ -202,7 +202,7 @@ export const DEFAULT_SYSTEM_CONFIG: AppSystemConfig = {
   app_mode: 'trial',
   is_locked: false,
   lock_message:
-    'Aplikasi sedang dalam pemeliharaan atau dinonaktifkan sementara oleh pengelola sistem.',
+    'Akses aplikasi sedang dikunci. Masukkan key aktivasi dari developer untuk membuka akses.',
   trial_expires_at: null,
   active_license_key: null,
   updated_at: null,

@@ -372,6 +372,22 @@ export function LicenseKeyGuard({
     return isTrialConfigExpired(systemConfig);
   }, [systemConfig, nowTickMs]);
 
+  const DEFAULT_LOCKED_SUBTEXT =
+    'Akses aplikasi sedang dikunci. Masukkan key aktivasi dari developer untuk membuka akses.';
+  const normalizedSystemLockMessage = (() => {
+    const trimmed = (systemConfig.lock_message || '').trim();
+    if (!trimmed) return DEFAULT_LOCKED_SUBTEXT;
+    const lower = trimmed.toLowerCase();
+    if (
+      lower === 'masukan master key dari developer aplikasi' ||
+      lower === 'masukkan master key dari developer aplikasi' ||
+      lower.includes('dalam pemeliharaan')
+    ) {
+      return DEFAULT_LOCKED_SUBTEXT;
+    }
+    return trimmed;
+  })();
+
   const isLockedByMode =
     systemConfig.app_mode === 'dev' || systemConfig.is_locked || trialExpired;
   const remoteAppEnabled = !isLockedByMode;
@@ -379,7 +395,7 @@ export function LicenseKeyGuard({
     ? systemConfig.active_license_key
       ? 'Masa aktif Key Aktivasi Berjangka telah berakhir. Masukkan key baru atau Key Pro (Aktif Selamanya) dari pembuat aplikasi.'
       : 'Masa uji coba (Versi Trial) telah berakhir. Masukkan Key Aktivasi Berjangka atau Key Pro (Aktif Selamanya) dari pembuat aplikasi.'
-    : systemConfig.lock_message;
+    : normalizedSystemLockMessage;
 
   // Kunci scroll latar belakang saat layar blokir aktif untuk pengguna publik
   useEffect(() => {
@@ -646,13 +662,10 @@ export function LicenseKeyGuard({
                     ? systemConfig.active_license_key
                       ? 'Masa Aktif Key Berjangka Berakhir'
                       : 'Masa Uji Coba (Trial) Berakhir'
-                    : systemConfig.app_mode === 'dev'
-                      ? 'Aplikasi Dalam Pemeliharaan'
-                      : 'Aplikasi Sedang Dinonaktifkan'}
+                    : 'Aplikasi Dikunci'}
                 </h1>
                 <p className="text-sm text-[#4A554A] leading-relaxed">
-                  {remoteDisabledMessage ||
-                    'Layanan aplikasi sedang dinonaktifkan sementara oleh pembuat sistem.'}
+                  {remoteDisabledMessage || DEFAULT_LOCKED_SUBTEXT}
                 </p>
               </div>
 
