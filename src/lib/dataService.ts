@@ -2324,6 +2324,12 @@ export async function fetchPengurusLingkunganAdmin(
   return mergePengurusRecords(seedRecords, localStored, canRevealPin);
 }
 
+export interface PengurusHandoverPayload {
+  successorUsername: string;
+  transferPermission: 'full' | 'add_only';
+  note?: string;
+}
+
 export async function savePengurusLingkunganAdmin(
   session: SessionUser,
   payload: {
@@ -2336,6 +2342,7 @@ export async function savePengurusLingkunganAdmin(
     pin_akses: string;
     permission: AdminPermission;
     aktif?: boolean;
+    handover?: PengurusHandoverPayload;
   }
 ): Promise<ServiceResult<PengurusLingkunganRecord>> {
   if (!isBendaharaFullAccess(session)) {
@@ -2388,6 +2395,11 @@ export async function savePengurusLingkunganAdmin(
 
   const nowIso = new Date().toISOString();
   const existingLocal = await fetchPengurusLingkunganAdmin(session);
+  const existingTarget = existingLocal.find(
+    (p) =>
+      (payload.id && p.id === payload.id) ||
+      p.username.trim().toLowerCase() === cleanUsername
+  );
   const duplicate = existingLocal.find(
     (p) =>
       p.id !== payload.id &&
@@ -2396,6 +2408,58 @@ export async function savePengurusLingkunganAdmin(
   if (duplicate) {
     return {
       error: `Username pengurus "${cleanUsername}" sudah digunakan oleh ${duplicate.nama}.`,
+    };
+  }
+
+  // Validasi opsional Serah Terima / Alih Akses saat status pengurus diubah menjadi Warga
+  let successorToUpdate: PengurusLingkunganRecord | null = null;
+  let successorNextPermission: 'full' | 'add_only' | null = null;
+  const cleanHandoverNote = payload.handover?.note?.trim() || '';
+
+  if (isDemotedToWarga && payload.handover?.successorUsername?.trim()) {
+    const successorUsernameKey = payload.handover.successorUsername.trim().toLowerCase();
+    if (successorUsernameKey === cleanUsername) {
+      return {
+        error: 'Pengurus pengganti untuk serah terima harus berbeda dari akun yang diubah menjadi Warga.',
+      };
+    }
+
+    const foundSuccessor = existingLocal.find(
+      (p) => p.username.trim().toLowerCase() === successorUsernameKey
+    );
+    if (!foundSuccessor) {
+      return {
+        error: 'Pengurus pengganti untuk serah terima tidak ditemukan.',
+      };
+    }
+    if (
+      isSuperAdminRoleString(foundSuccessor.jabatan) ||
+      isSuperAdminRoleString(foundSuccessor.username) ||
+      isSuperAdminRoleString(foundSuccessor.nama)
+    ) {
+      return {
+        error: 'Peran Superadmin berada di luar struktur kepengurusan dan tidak dapat menjadi penerima serah terima.',
+      };
+    }
+    const successorIsWarga =
+      foundSuccessor.jabatan.trim().toLowerCase() === 'warga' ||
+      foundSuccessor.permission === 'warga';
+    if (!foundSuccessor.aktif || successorIsWarga) {
+      return {
+        error: `Pengurus pengganti (${foundSuccessor.nama}) harus berstatus pengurus aktif.`,
+      };
+    }
+
+    const requestedTransfer: 'full' | 'add_only' =
+      payload.handover.transferPermission === 'full' ? 'full' : 'add_only';
+    // Jangan menurunkan hak akses pengganti jika ia sudah memegang Akses Penuh
+    successorNextPermission =
+      foundSuccessor.permission === 'full' ? 'full' : requestedTransfer;
+    successorToUpdate = {
+      ...foundSuccessor,
+      permission: successorNextPermission,
+      aktif: true,
+      updated_at: nowIso,
     };
   }
 
@@ -2414,8 +2478,8 @@ export async function savePengurusLingkunganAdmin(
     created_at: nowIso,
   };
 
-  // Validasi mandiri: minimal harus selalu tersisa 1 pengurus aktif dengan "Akses Penuh Keuangan & Master"
-  const simulatedAfterSave = existingLocal.some(
+  // Validasi mandiri anti-lockout pada kondisi gabungan (pengganti sudah dipromosikan + pengurus lama menjadi Warga)
+  const simulatedAfterSaveBase = existingLocal.some(
     (p) => p.id === payload.id || p.username.trim().toLowerCase() === cleanUsername
   )
     ? existingLocal.map((p) =>
@@ -2425,19 +2489,76 @@ export async function savePengurusLingkunganAdmin(
       )
     : [...existingLocal, recordToSave];
 
+  const simulatedAfterSave = successorToUpdate
+    ? simulatedAfterSaveBase.map((p) =>
+        p.username.trim().toLowerCase() === successorToUpdate!.username.trim().toLowerCase()
+          ? { ...p, ...successorToUpdate }
+          : p
+      )
+    : simulatedAfterSaveBase;
+
   const remainingActiveFullCount = simulatedAfterSave.filter((p) =>
     isActiveFullAccessPengurusRecord(p)
   ).length;
   if (remainingActiveFullCount < 1) {
     return {
       error:
-        'Minimal harus tersisa 1 pengurus aktif dengan level "Akses Penuh Keuangan & Master". Berikan Akses Penuh ke pengurus lain terlebih dahulu sebelum mengubah hak akses atau menonaktifkan akun ini.',
+        'Minimal harus tersisa 1 pengurus aktif dengan level "Akses Penuh Keuangan & Master". Pilih pengurus aktif pengganti pada Serah Terima / Alih Akses sebelum mengubah akun ini menjadi Warga.',
     };
   }
 
   const supabase = getSupabaseClient(session);
   if (supabase && isSupabaseConfigured()) {
     try {
+      // LANGKAH 1 (Anti-Lockout): Perbarui hak akses pengurus pengganti TERLEBIH DAHULU sebelum mencabut akses lama
+      if (successorToUpdate && successorNextPermission) {
+        const successorUname = successorToUpdate.username.trim().toLowerCase();
+        const successorIsUuid = Boolean(
+          successorToUpdate.id &&
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+              successorToUpdate.id
+            )
+        );
+        if (successorIsUuid) {
+          await supabase
+            .from('pengurus_lingkungan')
+            .update({
+              permission: successorNextPermission,
+              aktif: true,
+              updated_at: nowIso,
+            })
+            .eq('id', successorToUpdate.id);
+        } else {
+          const successorUpsertPayload: Record<string, unknown> = {
+            nama: successorToUpdate.nama,
+            jabatan: successorToUpdate.jabatan,
+            username: successorUname,
+            blok_rumah: successorToUpdate.blok_rumah || null,
+            no_wa: successorToUpdate.no_wa || '',
+            permission: successorNextPermission,
+            aktif: true,
+            created_at: nowIso,
+            updated_at: nowIso,
+          };
+          if (/^\d{6}$/.test(successorToUpdate.pin_akses)) {
+            successorUpsertPayload.pin_akses = successorToUpdate.pin_akses;
+          }
+          await supabase
+            .from('pengurus_lingkungan')
+            .upsert(successorUpsertPayload, { onConflict: 'username' });
+        }
+
+        await supabase
+          .from('users_warga')
+          .update({
+            admin_permission: successorNextPermission,
+            aktif: true,
+          })
+          .eq('blok_rumah', successorUname)
+          .eq('role', 'admin');
+      }
+
+      // LANGKAH 2: Simpan perubahan pengurus target (termasuk penurunan status ke Warga)
       const dbPayload = {
         nama: cleanNama,
         jabatan: effectiveJabatan,
@@ -2525,7 +2646,9 @@ export async function savePengurusLingkunganAdmin(
       targetIdentifier: cleanUsername,
       isActivePengurus: effectiveAktif && !isDemotedToWarga,
       reason: isDemotedToWarga
-        ? 'Masa kepengurusan selesai / status diubah menjadi Warga'
+        ? successorToUpdate
+          ? `Serah terima akses ke ${successorToUpdate.nama} (${successorToUpdate.jabatan}) & status diubah menjadi Warga`
+          : 'Masa kepengurusan selesai / status diubah menjadi Warga'
         : effectiveAktif
           ? `Pembaruan jabatan pengurus (${effectiveJabatan})`
           : 'Akun pengurus dinonaktifkan',
@@ -2536,7 +2659,7 @@ export async function savePengurusLingkunganAdmin(
 
   // Simpan ke local storage & PIN override agar langsung aktif pada UI & fallback login
   const rawStored = readLocal<PengurusLingkunganRecord[]>(STORAGE_KEYS.PENGURUS_LINGKUNGAN, []);
-  const nextStored = rawStored.some(
+  let nextStored = rawStored.some(
     (p) => p.id === payload.id || p.username.toLowerCase() === cleanUsername
   )
     ? rawStored.map((p) =>
@@ -2545,6 +2668,17 @@ export async function savePengurusLingkunganAdmin(
           : p
       )
     : [...rawStored, recordToSave];
+
+  if (successorToUpdate) {
+    const succUname = successorToUpdate.username.trim().toLowerCase();
+    nextStored = nextStored.some((p) => p.username.trim().toLowerCase() === succUname)
+      ? nextStored.map((p) =>
+          p.username.trim().toLowerCase() === succUname
+            ? { ...p, ...successorToUpdate }
+            : p
+        )
+      : [...nextStored, successorToUpdate];
+  }
   writeLocal(STORAGE_KEYS.PENGURUS_LINGKUNGAN, nextStored);
 
   if (!isSimulationMode(session)) {
@@ -2560,17 +2694,27 @@ export async function savePengurusLingkunganAdmin(
     safeStorageSet(STORAGE_KEYS.ADMIN_PIN_OVERRIDES, JSON.stringify(pinOverrides));
   }
 
+  const handoverAccessLabel =
+    successorNextPermission === 'full'
+      ? 'Akses Penuh Keuangan & Master'
+      : 'Monitor & Pengesahan Ketua';
+  const prevJabatanLabel = existingTarget?.jabatan || cleanJabatanRaw;
+
   await recordAuditLog({
     session,
     action: isDemotedToWarga
-      ? 'DEMOTE_PENGURUS_TO_WARGA'
+      ? successorToUpdate
+        ? 'HANDOVER_PENGURUS_TO_WARGA'
+        : 'DEMOTE_PENGURUS_TO_WARGA'
       : payload.id
         ? 'UPDATE_PENGURUS'
         : 'CREATE_PENGURUS',
     entity: 'pengurus_lingkungan',
     entity_id: recordToSave.id,
     summary: isDemotedToWarga
-      ? `Mengubah status ${cleanNama} (${cleanUsername}) menjadi Warga dan mencabut akses Portal Pengurus (data warga tetap aman).`
+      ? successorToUpdate
+        ? `Serah terima pengurus: ${cleanNama} (${prevJabatanLabel}, @${cleanUsername}) dialihkan ke ${successorToUpdate.nama} (${successorToUpdate.jabatan}, @${successorToUpdate.username}) dengan hak akses "${handoverAccessLabel}" pada ${new Date(nowIso).toLocaleString('id-ID')}. Status ${cleanNama} diubah ke Warga & akses Portal Pengurus dicabut (data warga tetap aman).${cleanHandoverNote ? ` Catatan: ${cleanHandoverNote}` : ''}`
+        : `Mengubah status ${cleanNama} (${prevJabatanLabel}, @${cleanUsername}) menjadi Warga dan mencabut akses Portal Pengurus (data warga tetap aman).`
       : `${payload.id ? 'Memperbarui' : 'Menambahkan'} akun Pengurus Lingkungan: ${cleanNama} (${effectiveJabatan}, akses: ${
           effectivePermission === 'full' ? 'Akses Penuh Keuangan & Master' : 'Monitor & Pengesahan Ketua'
         }, username: ${cleanUsername}${cleanBlok ? `, unit ${cleanBlok}` : ''}).`,

@@ -204,7 +204,13 @@ export function AdminWargaSlide({
   // State khusus Tab Pengurus Lingkungan
   const [pengurusModalOpen, setPengurusModalOpen] = useState(false);
   const [pengurusForm, setPengurusForm] = useState<PengurusFormState>(EMPTY_PENGURUS_FORM);
+  const [editingOriginalPengurus, setEditingOriginalPengurus] =
+    useState<PengurusLingkunganRecord | null>(null);
   const [previousNonWargaJabatan, setPreviousNonWargaJabatan] = useState<string>('Humas');
+  const [handoverMode, setHandoverMode] = useState<'transfer' | 'none'>('none');
+  const [handoverSuccessorUsername, setHandoverSuccessorUsername] = useState<string>('');
+  const [handoverTransferPermission, setHandoverTransferPermission] = useState<'full' | 'add_only'>('full');
+  const [handoverNote, setHandoverNote] = useState<string>('');
   const [pengurusFormError, setPengurusFormError] = useState<string | null>(null);
   const [wargaDemotionConfirmOpen, setWargaDemotionConfirmOpen] = useState(false);
   const [savingPengurus, setSavingPengurus] = useState(false);
@@ -246,6 +252,48 @@ export function AdminWargaSlide({
   const activeFullAccessPengurusCount = useMemo(
     () => resolvedPengurusList.filter((p) => isActiveFullAccessPengurus(p)).length,
     [resolvedPengurusList]
+  );
+
+  // Kandidat pengurus aktif pengganti untuk Serah Terima / Alih Akses (di luar akun yang sedang diedit & tanpa Superadmin)
+  const handoverSuccessorCandidates = useMemo(() => {
+    const editingUname = pengurusForm.username.trim().toLowerCase();
+    return resolvedPengurusList.filter(
+      (p) =>
+        p.aktif &&
+        !isWargaJabatanOrPermission(p.jabatan, p.permission) &&
+        p.username.trim().toLowerCase() !== editingUname
+    );
+  }, [resolvedPengurusList, pengurusForm.username]);
+
+  const wasOriginalPengurusWithAccess = Boolean(
+    editingOriginalPengurus &&
+      !isWargaJabatanOrPermission(
+        editingOriginalPengurus.jabatan,
+        editingOriginalPengurus.permission
+      ) &&
+      (editingOriginalPengurus.permission === 'full' ||
+        editingOriginalPengurus.permission === 'add_only')
+  );
+
+  const isSoleActiveFullAccessTarget = useMemo(() => {
+    if (!editingOriginalPengurus || !isActiveFullAccessPengurus(editingOriginalPengurus)) {
+      return false;
+    }
+    const targetUname = editingOriginalPengurus.username.trim().toLowerCase();
+    const otherActiveFullCount = resolvedPengurusList.filter(
+      (p) =>
+        p.username.trim().toLowerCase() !== targetUname &&
+        isActiveFullAccessPengurus(p)
+    ).length;
+    return otherActiveFullCount === 0;
+  }, [editingOriginalPengurus, resolvedPengurusList]);
+
+  const selectedHandoverSuccessor = useMemo(
+    () =>
+      handoverSuccessorCandidates.find(
+        (p) => p.username.trim().toLowerCase() === handoverSuccessorUsername.trim().toLowerCase()
+      ) || null,
+    [handoverSuccessorCandidates, handoverSuccessorUsername]
   );
 
   const pengurusBlokKeySet = useMemo(() => {
@@ -641,13 +689,53 @@ export function AdminWargaSlide({
     }
   };
 
+  const initializeHandoverDefaultsForWarga = (original: PengurusLingkunganRecord | null) => {
+    setHandoverNote('');
+    if (!original || isWargaJabatanOrPermission(original.jabatan, original.permission)) {
+      setHandoverMode('none');
+      setHandoverSuccessorUsername('');
+      setHandoverTransferPermission('add_only');
+      return;
+    }
+    const targetUname = original.username.trim().toLowerCase();
+    const otherActiveFullCount = resolvedPengurusList.filter(
+      (p) =>
+        p.username.trim().toLowerCase() !== targetUname &&
+        isActiveFullAccessPengurus(p)
+    ).length;
+    const isSoleFull = isActiveFullAccessPengurus(original) && otherActiveFullCount === 0;
+    const candidates = resolvedPengurusList.filter(
+      (p) =>
+        p.aktif &&
+        !isWargaJabatanOrPermission(p.jabatan, p.permission) &&
+        p.username.trim().toLowerCase() !== targetUname
+    );
+
+    const defaultPerm: 'full' | 'add_only' =
+      original.permission === 'full' ? 'full' : 'add_only';
+    setHandoverTransferPermission(defaultPerm);
+
+    if (isSoleFull) {
+      setHandoverMode('transfer');
+      setHandoverSuccessorUsername(candidates[0]?.username || '');
+    } else {
+      setHandoverMode('none');
+      setHandoverSuccessorUsername(candidates[0]?.username || '');
+    }
+  };
+
   const openAddPengurusModal = () => {
     if (!canManageFull) {
       onToast('error', 'Hanya pengurus aktif dengan Akses Penuh Keuangan & Master yang dapat menambah pengurus.');
       return;
     }
+    setEditingOriginalPengurus(null);
     setPengurusFormError(null);
     setWargaDemotionConfirmOpen(false);
+    setHandoverMode('none');
+    setHandoverSuccessorUsername('');
+    setHandoverTransferPermission('add_only');
+    setHandoverNote('');
     setPreviousNonWargaJabatan('Humas');
     setPengurusForm({
       ...EMPTY_PENGURUS_FORM,
@@ -662,8 +750,13 @@ export function AdminWargaSlide({
       return;
     }
     const isWargaStatus = isWargaJabatanOrPermission(p.jabatan, p.permission);
+    setEditingOriginalPengurus(p);
     setPengurusFormError(null);
     setWargaDemotionConfirmOpen(false);
+    setHandoverMode('none');
+    setHandoverSuccessorUsername('');
+    setHandoverTransferPermission(p.permission === 'full' ? 'full' : 'add_only');
+    setHandoverNote('');
     setPreviousNonWargaJabatan(isWargaStatus ? 'Humas' : p.jabatan || 'Humas');
     setPengurusForm({
       id: p.id,
@@ -682,8 +775,12 @@ export function AdminWargaSlide({
   const handleJabatanChange = (nextJabatan: string) => {
     setPengurusFormError(null);
     if (nextJabatan === 'Warga') {
+      const wasAlreadyWarga = isWargaJabatanOrPermission(pengurusForm.jabatan, pengurusForm.permission);
       if (pengurusForm.jabatan && pengurusForm.jabatan !== 'Warga') {
         setPreviousNonWargaJabatan(pengurusForm.jabatan);
+      }
+      if (!wasAlreadyWarga) {
+        initializeHandoverDefaultsForWarga(editingOriginalPengurus);
       }
       setPengurusForm((prev) => ({
         ...prev,
@@ -710,8 +807,12 @@ export function AdminWargaSlide({
   const handlePermissionChange = (nextPermission: AdminPermission) => {
     setPengurusFormError(null);
     if (nextPermission === 'warga') {
+      const wasAlreadyWarga = isWargaJabatanOrPermission(pengurusForm.jabatan, pengurusForm.permission);
       if (pengurusForm.jabatan && pengurusForm.jabatan !== 'Warga') {
         setPreviousNonWargaJabatan(pengurusForm.jabatan);
+      }
+      if (!wasAlreadyWarga) {
+        initializeHandoverDefaultsForWarga(editingOriginalPengurus);
       }
       setPengurusForm((prev) => ({
         ...prev,
@@ -751,17 +852,50 @@ export function AdminWargaSlide({
     const normalizedAktif = isTargetWarga ? false : Boolean(pengurusForm.aktif);
     const targetUsernameKey = pengurusForm.username.trim().toLowerCase();
 
+    const shouldTransferHandover =
+      isTargetWarga && wasOriginalPengurusWithAccess && handoverMode === 'transfer';
+
+    if (isTargetWarga && isSoleActiveFullAccessTarget) {
+      if (handoverSuccessorCandidates.length === 0) {
+        return 'Akun ini adalah satu-satunya pemegang "Akses Penuh Keuangan & Master" dan belum ada pengurus aktif lain sebagai pengganti. Tambahkan atau aktifkan pengurus lain terlebih dahulu.';
+      }
+      if (!shouldTransferHandover || !selectedHandoverSuccessor) {
+        return 'Akun ini adalah satu-satunya pemegang "Akses Penuh Keuangan & Master". Wajib pilih pengurus aktif pengganti pada bagian "Serah Terima / Alih Akses" sebelum mengubah status ke Warga.';
+      }
+    }
+
+    if (shouldTransferHandover && !selectedHandoverSuccessor) {
+      return 'Pilih pengurus aktif pengganti untuk menerima alih hak akses, atau pilih opsi tidak dialihkan langsung.';
+    }
+
+    const effectiveTransferPerm: 'full' | 'add_only' = isSoleActiveFullAccessTarget
+      ? 'full'
+      : handoverTransferPermission;
+
     const simulatedList = resolvedPengurusList.map((item) => {
       const isMatch =
         (pengurusForm.id && item.id === pengurusForm.id) ||
         item.username.toLowerCase() === targetUsernameKey;
-      if (!isMatch) return item;
-      return {
-        ...item,
-        jabatan: normalizedJabatan,
-        permission: normalizedPermission,
-        aktif: normalizedAktif,
-      };
+      if (isMatch) {
+        return {
+          ...item,
+          jabatan: normalizedJabatan,
+          permission: normalizedPermission,
+          aktif: normalizedAktif,
+        };
+      }
+      if (
+        shouldTransferHandover &&
+        selectedHandoverSuccessor &&
+        item.username.toLowerCase() === selectedHandoverSuccessor.username.toLowerCase()
+      ) {
+        return {
+          ...item,
+          permission: item.permission === 'full' ? 'full' : effectiveTransferPerm,
+          aktif: true,
+        };
+      }
+      return item;
     });
 
     const existsInList = resolvedPengurusList.some(
@@ -789,7 +923,7 @@ export function AdminWargaSlide({
     ).length;
 
     if (remainingActiveFullCount < 1) {
-      return 'Minimal 1 pengurus aktif harus tetap memegang "Akses Penuh Keuangan & Master". Berikan Akses Penuh ke pengurus lain terlebih dahulu sebelum mengubah atau menonaktifkan akun ini.';
+      return 'Minimal 1 pengurus aktif harus tetap memegang "Akses Penuh Keuangan & Master". Pilih pengurus pengganti pada Serah Terima / Alih Akses atau berikan Akses Penuh ke pengurus lain terlebih dahulu.';
     }
 
     return null;
@@ -806,6 +940,15 @@ export function AdminWargaSlide({
     }
 
     const isTargetWarga = isWargaJabatanOrPermission(pengurusForm.jabatan, pengurusForm.permission);
+    const shouldTransferHandover =
+      isTargetWarga &&
+      wasOriginalPengurusWithAccess &&
+      handoverMode === 'transfer' &&
+      Boolean(selectedHandoverSuccessor);
+    const effectiveTransferPerm: 'full' | 'add_only' = isSoleActiveFullAccessTarget
+      ? 'full'
+      : handoverTransferPermission;
+
     setSavingPengurus(true);
     setPengurusFormError(null);
     try {
@@ -819,6 +962,14 @@ export function AdminWargaSlide({
         pin_akses: pengurusForm.pin_akses,
         permission: isTargetWarga ? 'warga' : pengurusForm.permission,
         aktif: isTargetWarga ? false : pengurusForm.aktif,
+        handover:
+          shouldTransferHandover && selectedHandoverSuccessor
+            ? {
+                successorUsername: selectedHandoverSuccessor.username,
+                transferPermission: effectiveTransferPerm,
+                note: handoverNote.trim() || undefined,
+              }
+            : undefined,
       });
       if (res.error || !res.data) {
         const errMsg = res.error || 'Gagal menyimpan data Pengurus Lingkungan.';
@@ -826,10 +977,16 @@ export function AdminWargaSlide({
         setWargaDemotionConfirmOpen(false);
         onToast('error', errMsg);
       } else {
+        const transferredLabel =
+          effectiveTransferPerm === 'full'
+            ? 'Akses Penuh Keuangan & Master'
+            : 'Monitor & Pengesahan Ketua';
         onToast(
           'success',
           isTargetWarga
-            ? `${res.data.nama} diubah ke status Warga. Akses Portal Pengurus dicabut dan data warga tetap aman.`
+            ? shouldTransferHandover && selectedHandoverSuccessor
+              ? `Serah terima selesai: ${transferredLabel} dialihkan ke ${selectedHandoverSuccessor.nama} (${selectedHandoverSuccessor.jabatan}), dan ${res.data.nama} diubah ke status Warga.`
+              : `${res.data.nama} diubah ke status Warga. Akses Portal Pengurus dicabut dan data warga tetap aman.`
             : pengurusForm.id
               ? `Data pengurus ${res.data.nama} (${res.data.jabatan}) berhasil diperbarui.`
               : `Pengurus baru ${res.data.nama} (${res.data.jabatan}) berhasil ditambahkan.`
@@ -2679,6 +2836,160 @@ export function AdminWargaSlide({
                     </div>
                   )}
                 </div>
+
+                {/* Bagian Serah Terima / Alih Akses dalam Satu Langkah saat Mengubah Pengurus ke Warga */}
+                {isWargaStatus && wasOriginalPengurusWithAccess && (
+                  <div className="rounded-2xl border border-[#C6D2BF] bg-[#E5EEE3]/45 p-3.5 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <ArrowLeftRight className="w-4 h-4 text-[#243825] shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <h4 className="text-xs font-bold text-[#1F2A1E]">
+                            Serah Terima / Alih Akses
+                          </h4>
+                          <p className="text-[11px] text-[#4B5549] mt-0.5 leading-relaxed">
+                            {isSoleActiveFullAccessTarget
+                              ? 'Akun ini satu-satunya pemegang Akses Penuh Keuangan & Master. Pilih pengurus aktif pengganti agar akses langsung dialihkan saat disimpan.'
+                              : `Alihkan hak akses (${
+                                  editingOriginalPengurus?.permission === 'full'
+                                    ? 'Akses Penuh Keuangan & Master'
+                                    : 'Monitor & Pengesahan Ketua'
+                                }) ke pengurus aktif lain dalam satu langkah, atau lewati jika sudah dialihkan sebelumnya.`}
+                          </p>
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${
+                          isSoleActiveFullAccessTarget
+                            ? 'bg-[#2B3F29] text-[#FFFDF8]'
+                            : 'bg-[#FFFDF8] text-[#243825] border border-[#C6D2BF]'
+                        }`}
+                      >
+                        {isSoleActiveFullAccessTarget ? 'Wajib' : 'Opsional'}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className="flex items-start gap-2.5 text-xs text-[#1F2A1E] cursor-pointer">
+                        <input
+                          type="radio"
+                          name="pengurus-handover-mode"
+                          checked={handoverMode === 'transfer'}
+                          onChange={() => {
+                            setPengurusFormError(null);
+                            setHandoverMode('transfer');
+                            if (!handoverSuccessorUsername && handoverSuccessorCandidates[0]) {
+                              setHandoverSuccessorUsername(handoverSuccessorCandidates[0].username);
+                            }
+                          }}
+                          className="w-3.5 h-3.5 mt-0.5 accent-[#2B3F29] shrink-0"
+                        />
+                        <span className="font-semibold">
+                          Alihkan hak akses ke pengurus aktif pengganti
+                        </span>
+                      </label>
+
+                      <label
+                        className={`flex items-start gap-2.5 text-xs ${
+                          isSoleActiveFullAccessTarget
+                            ? 'text-[#8E948A] cursor-not-allowed'
+                            : 'text-[#4B5549] cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="pengurus-handover-mode"
+                          checked={handoverMode === 'none'}
+                          disabled={isSoleActiveFullAccessTarget}
+                          onChange={() => {
+                            setPengurusFormError(null);
+                            setHandoverMode('none');
+                          }}
+                          className="w-3.5 h-3.5 mt-0.5 accent-[#2B3F29] shrink-0 disabled:opacity-50"
+                        />
+                        <span>
+                          Tidak dialihkan langsung (akses sudah dialihkan sebelumnya)
+                          {isSoleActiveFullAccessTarget && (
+                            <span className="block text-[11px] text-[#9C422B] mt-0.5">
+                              Tidak tersedia karena akun ini satu-satunya pemegang Akses Penuh aktif.
+                            </span>
+                          )}
+                        </span>
+                      </label>
+                    </div>
+
+                    {handoverMode === 'transfer' && (
+                      <div className="space-y-2.5 pt-2 border-t border-[#C6D2BF]/70">
+                        {handoverSuccessorCandidates.length === 0 ? (
+                          <p className="text-xs text-[#9C422B] bg-[#FDF2EF] border border-[#E5B8AC] rounded-xl px-3 py-2 leading-relaxed">
+                            Belum ada pengurus aktif lain yang dapat ditunjuk sebagai pengganti.
+                            Tambahkan atau aktifkan pengurus lain terlebih dahulu.
+                          </p>
+                        ) : (
+                          <>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[#1B271B] mb-1">
+                                Pengurus Aktif Pengganti
+                              </label>
+                              <select
+                                value={handoverSuccessorUsername}
+                                onChange={(e) => {
+                                  setPengurusFormError(null);
+                                  setHandoverSuccessorUsername(e.target.value);
+                                }}
+                                className="w-full min-h-[42px] rounded-xl border border-[#C6D2BF] bg-[#FFFDF8] px-3 text-xs sm:text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                              >
+                                <option value="">-- Pilih Pengurus Pengganti --</option>
+                                {handoverSuccessorCandidates.map((cand) => (
+                                  <option key={cand.id} value={cand.username}>
+                                    {cand.nama} — {cand.jabatan} (@{cand.username}) ·{' '}
+                                    {cand.permission === 'full' ? 'Akses Penuh' : 'Monitor'}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[#1B271B] mb-1">
+                                Level Hak Akses yang Dialihkan
+                              </label>
+                              <select
+                                value={
+                                  isSoleActiveFullAccessTarget ? 'full' : handoverTransferPermission
+                                }
+                                disabled={isSoleActiveFullAccessTarget}
+                                onChange={(e) => {
+                                  setPengurusFormError(null);
+                                  setHandoverTransferPermission(
+                                    e.target.value === 'full' ? 'full' : 'add_only'
+                                  );
+                                }}
+                                className="w-full min-h-[42px] rounded-xl border border-[#C6D2BF] bg-[#FFFDF8] disabled:bg-[#F6F3EA] px-3 text-xs sm:text-sm text-[#1B271B] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                              >
+                                <option value="full">Akses Penuh Keuangan &amp; Master</option>
+                                <option value="add_only">Monitor &amp; Pengesahan Ketua</option>
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[#1B271B] mb-1">
+                                Catatan Serah Terima (Opsional)
+                              </label>
+                              <input
+                                type="text"
+                                maxLength={140}
+                                value={handoverNote}
+                                onChange={(e) => setHandoverNote(e.target.value)}
+                                placeholder="Contoh: Pergantian kepengurusan periode 2026–2028"
+                                className="w-full min-h-[40px] rounded-xl border border-[#C6D2BF] bg-[#FFFDF8] px-3 text-xs text-[#1B271B] placeholder:text-[#8E948A] focus:border-[#2B3F29] focus:outline-none focus:ring-2 focus:ring-[#2B3F29]/20"
+                              />
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="shrink-0 px-4 sm:px-5 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] bg-[#F6F3EA]/70 border-t border-[#E6E2D6] flex items-center justify-end gap-2">
@@ -2707,61 +3018,103 @@ export function AdminWargaSlide({
         );
       })()}
 
-      {/* Dialog Konfirmasi Penurunan Status Pengurus ke Warga */}
-      {wargaDemotionConfirmOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-[75] bg-[#182419]/70 backdrop-blur-sm flex items-center justify-center p-4 animate-modal-backdrop"
-          onClick={() => !savingPengurus && setWargaDemotionConfirmOpen(false)}
-        >
+      {/* Dialog Konfirmasi Penurunan Status Pengurus ke Warga & Serah Terima */}
+      {wargaDemotionConfirmOpen && (() => {
+        const willTransfer =
+          wasOriginalPengurusWithAccess &&
+          handoverMode === 'transfer' &&
+          Boolean(selectedHandoverSuccessor);
+        const transferredPermLabel =
+          (isSoleActiveFullAccessTarget ? 'full' : handoverTransferPermission) === 'full'
+            ? 'Akses Penuh Keuangan & Master'
+            : 'Monitor & Pengesahan Ketua';
+
+        return (
           <div
-            className="bg-[#FFFDF8] rounded-3xl max-w-md w-full border border-[#E6E2D6] shadow-2xl overflow-hidden animate-modal-pop"
-            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-[75] bg-[#182419]/70 backdrop-blur-sm flex items-center justify-center p-4 animate-modal-backdrop"
+            onClick={() => !savingPengurus && setWargaDemotionConfirmOpen(false)}
           >
-            <div className="p-5">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-[#FBF6E9] border border-[#E6D9B8] flex items-center justify-center shrink-0">
-                  <AlertTriangle className="w-5 h-5 text-[#9C6B1E]" />
+            <div
+              className="bg-[#FFFDF8] rounded-3xl max-w-md w-full border border-[#E6E2D6] shadow-2xl overflow-hidden animate-modal-pop"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="p-5 space-y-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-[#FBF6E9] border border-[#E6D9B8] flex items-center justify-center shrink-0">
+                    {willTransfer ? (
+                      <ArrowLeftRight className="w-5 h-5 text-[#243825]" />
+                    ) : (
+                      <AlertTriangle className="w-5 h-5 text-[#9C6B1E]" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold text-[#1F2A1E]">
+                      {willTransfer ? 'Konfirmasi Serah Terima & Ubah ke Warga' : 'Ubah Status ke Warga?'}
+                    </h3>
+                    <p className="text-sm text-[#5F665D] mt-1.5 leading-relaxed">
+                      Mengubah status{' '}
+                      <span className="font-semibold text-[#1F2A1E]">
+                        {pengurusForm.nama || pengurusForm.username}
+                      </span>{' '}
+                      ke <span className="font-semibold text-[#1F2A1E]">Warga</span> akan otomatis
+                      mencabut akses masuk ke Portal Pengurus. Data warga tetap tersimpan aman di
+                      database warga.
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <h3 className="text-base font-bold text-[#1F2A1E]">
-                    Ubah Status ke Warga?
-                  </h3>
-                  <p className="text-sm text-[#5F665D] mt-1.5 leading-relaxed">
-                    Mengubah status{' '}
-                    <span className="font-semibold text-[#1F2A1E]">
-                      {pengurusForm.nama || pengurusForm.username}
-                    </span>{' '}
-                    ke <span className="font-semibold text-[#1F2A1E]">Warga</span> akan otomatis
-                    mencabut akses masuk ke Portal Pengurus. Data warga tetap tersimpan aman di
-                    database warga.
-                  </p>
-                </div>
+
+                {willTransfer && selectedHandoverSuccessor && (
+                  <div className="rounded-2xl border border-[#C6D2BF] bg-[#E5EEE3]/50 p-3 text-xs text-[#243825] space-y-1.5">
+                    <p className="font-bold text-[#1F2A1E]">Ringkasan Serah Terima Akses:</p>
+                    <p>
+                      • Pengganti:{' '}
+                      <span className="font-semibold">
+                        {selectedHandoverSuccessor.nama} ({selectedHandoverSuccessor.jabatan})
+                      </span>
+                    </p>
+                    <p>
+                      • Hak Akses Baru:{' '}
+                      <span className="font-semibold">{transferredPermLabel}</span>
+                    </p>
+                    {handoverNote.trim() && (
+                      <p>
+                        • Catatan: <span className="italic">{handoverNote.trim()}</span>
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div className="px-5 py-4 bg-[#F6F3EA]/70 border-t border-[#E6E2D6] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={savingPengurus}
+                  onClick={() => setWargaDemotionConfirmOpen(false)}
+                  className="min-h-[42px] px-4 rounded-full border border-[#E6E2D6] bg-[#FFFDF8] text-sm font-semibold text-[#4B5549] cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={savingPengurus}
+                  onClick={() => void executeSavePengurus()}
+                  className="min-h-[42px] px-5 rounded-full bg-[#2B3F29] hover:bg-[#243825] disabled:opacity-60 text-[#FFFDF8] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  {savingPengurus && <LoadingSpinner size="xs" tone="white" />}
+                  <span>
+                    {savingPengurus
+                      ? 'Menyimpan...'
+                      : willTransfer
+                        ? 'Ya, Alihkan & Ubah ke Warga'
+                        : 'Ya, Ubah ke Warga'}
+                  </span>
+                </button>
               </div>
             </div>
-            <div className="px-5 py-4 bg-[#F6F3EA]/70 border-t border-[#E6E2D6] flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={savingPengurus}
-                onClick={() => setWargaDemotionConfirmOpen(false)}
-                className="min-h-[42px] px-4 rounded-full border border-[#E6E2D6] bg-[#FFFDF8] text-sm font-semibold text-[#4B5549] cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={savingPengurus}
-                onClick={() => void executeSavePengurus()}
-                className="min-h-[42px] px-5 rounded-full bg-[#2B3F29] hover:bg-[#243825] disabled:opacity-60 text-[#FFFDF8] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
-              >
-                {savingPengurus && <LoadingSpinner size="xs" tone="white" />}
-                <span>{savingPengurus ? 'Menyimpan...' : 'Ya, Ubah ke Warga'}</span>
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Modal Konfirmasi Hapus Pengurus */}
       {deletePengurusTarget && (
